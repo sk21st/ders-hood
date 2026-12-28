@@ -1,0 +1,3540 @@
+-- Workspace root: lua DersHood/tests/esp_test.lua; project root: lua tests/esp_test.lua
+local HubScriptPath = debug.getinfo(1,"S").source:sub(2):gsub("\\","/"):gsub("tests/esp_test%.lua$","DersHood.lua")
+local function signal()
+    local event = { listeners = {} }
+    function event:Connect(callback)
+        local connection = { Connected = true, callback = callback }
+        function connection:Disconnect()
+            self.Connected = false
+        end
+        table.insert(self.listeners, connection)
+        return connection
+    end
+    function event:Fire(...)
+        for _, connection in ipairs(self.listeners) do
+            if connection.Connected then
+                connection.callback(...)
+            end
+        end
+    end
+    return event
+end
+
+local Vector = {}
+Vector.__index = function(value, key)
+    if key == "Magnitude" then
+        return math.sqrt(value.X ^ 2 + value.Y ^ 2 + value.Z ^ 2)
+    end
+    return Vector[key]
+end
+local function vector(x, y, z)
+    return setmetatable({ X = x or 0, Y = y or 0, Z = z or 0 }, Vector)
+end
+Vector.__sub = function(a, b)
+    return vector(a.X - b.X, a.Y - b.Y, a.Z - b.Z)
+end
+Vector.__add = function(a, b) return vector(a.X + b.X, a.Y + b.Y, a.Z + b.Z) end
+Vector.__mul = function(a, b) return vector(a.X * b, a.Y * b, a.Z * b) end
+Vector.__div = function(a, b) return vector(a.X / b, a.Y / b, a.Z / b) end
+Vector.Unit = nil
+local vectorIndex = Vector.__index
+Vector.__index = function(value, key)
+    if key == "Unit" then return value * (1 / value.Magnitude) end
+    return vectorIndex(value, key)
+end
+local Frame = {}
+Frame.__index = Frame
+local function frame(x, y, z)
+    if type(x) == "table" then x, y, z = x.X, x.Y, x.Z end
+    return setmetatable({ Position = vector(x, y, z) }, Frame)
+end
+Frame.__mul = function(a, b)
+    local result = frame(a.Position.X + b.Position.X, a.Position.Y + b.Position.Y, a.Position.Z + b.Position.Z)
+    result.AimedAt = a.AimedAt or b.AimedAt
+    return result
+end
+Frame.LookVector = vector(0, 0, -1)
+Frame.RightVector = vector(1, 0, 0)
+Frame.Rotation = frame(0, 0, 0)
+function Frame:VectorToObjectSpace(direction)
+    if not self.BackVector then return direction end
+    local function dot(a,b) return a.X*b.X+a.Y*b.Y+a.Z*b.Z end
+    return vector(dot(self.RightVector,direction),dot(self.UpVector,direction),dot(self.BackVector,direction))
+end
+function Frame:VectorToWorldSpace(direction)
+    if not self.BackVector then return direction end
+    return self.RightVector*direction.X+self.UpVector*direction.Y+self.BackVector*direction.Z
+end
+function Frame:Inverse() return frame(-self.Position.X, -self.Position.Y, -self.Position.Z) end
+function Frame:PointToObjectSpace(point) return self:VectorToObjectSpace(point - self.Position) end
+
+local function character(z)
+    local model = { Parent = true }
+    local function part(y)
+        return {
+            Position = vector(0, y, z), CFrame = frame(0, y, z), Size = vector(2, 2, 1),
+            Parent = model, Anchored = false, AssemblyMass = 10,
+            IsA = function(_, kind) return kind == "BasePart" end,
+        }
+    end
+    model.Head = part(3)
+    model.Head.Name = "Head"
+    model.HumanoidRootPart = part(0)
+    model.HumanoidRootPart.Name = "HumanoidRootPart"
+    model.Humanoid = { Health = 100, Parent = model, AutoRotate = true, PlatformStand = false }
+    function model.Humanoid:ChangeState(state) self.state = state end
+    function model.Humanoid:EquipTool(tool)
+        self.equipCalls = (self.equipCalls or 0) + 1
+        if tool.Parent and tool.Parent.tools then
+            for index, item in ipairs(tool.Parent.tools) do
+                if item == tool then table.remove(tool.Parent.tools, index); break end
+            end
+        end
+        tool.Parent = self.Parent
+        self.Parent.Gun = tool
+    end
+    function model:FindFirstChild(name) return self[name] end
+    function model:FindFirstChildOfClass(name) return self[name] end
+    function model:GetBoundingBox() return self.HumanoidRootPart.CFrame, vector(4, 6, 2) end
+    function model:GetPivot() return self.HumanoidRootPart.CFrame end
+    function model:Clone()
+        local proxy = { children = {} }
+        proxy.Humanoid = { Parent = proxy }
+        proxy.pivot = self:GetPivot()
+        function proxy:GetPivot() return self.pivot end
+        function proxy:PivotTo(value) self.pivot = value end
+        function proxy:FindFirstChildOfClass(name) return self[name] end
+        for _, kind in ipairs({ "LuaSourceContainer", "Tool", "BasePart" }) do
+            local object = { kind = kind }
+            function object:IsA(value) return self.kind == value end
+            function object:Destroy() self.destroyed = true end
+            table.insert(proxy.children, object)
+        end
+        function proxy:GetDescendants() return self.children end
+        function proxy:Destroy() self.destroyed = true end
+        self.lastClone = proxy
+        return proxy
+    end
+    function model:PivotTo(destination)
+        self.HumanoidRootPart.CFrame = destination
+        self.HumanoidRootPart.Position = destination.Position
+    end
+    function model:GetChildren()
+        local children = { self.Head, self.HumanoidRootPart }
+        if self.Gun then table.insert(children, self.Gun) end
+        return children
+    end
+    return model
+end
+
+local Instances, Drawings = {}, {}
+local Object = {}
+Object.__index = Object
+function Object:Destroy()
+    if self.destroyed then return end
+    self.destroyed = true
+    self.Destroying:Fire()
+end
+local function instance(kind, parent)
+    local object = setmetatable({
+        ClassName = kind, Parent = parent, Visible = true,
+        Activated = signal(), Destroying = signal(), InputBegan = signal(), InputEnded = signal(),
+        MouseEnter = signal(), MouseLeave = signal(), FocusLost = signal(),
+    }, Object)
+    table.insert(Instances, object)
+    return object
+end
+
+local playerGui = {}
+local localPlayer = { Name = "Local", Character = character(20), CharacterRemoving = signal() }
+local backpack = { tools = {} }
+function backpack:GetChildren() return self.tools end
+localPlayer.Backpack = backpack
+function localPlayer:FindFirstChild(name) return self[name] end
+function localPlayer:WaitForChild(name)
+    assert(name == "PlayerGui")
+    return playerGui
+end
+local remotePlayer = { Name = "Remote", Character = character(20) }
+local players = { LocalPlayer = localPlayer, PlayerAdded = signal(), PlayerRemoving = signal() }
+local roster = { localPlayer, remotePlayer }
+function players:GetPlayers() return roster end
+local runService = { Heartbeat = signal(), PreSimulation = signal(), PostSimulation = signal(), bindings = {} }
+function runService:BindToRenderStep(name, priority, callback)
+    assert(not self.bindings[name], "Duplicate render binding")
+    self.bindings[name] = { priority = priority, callback = callback }
+end
+function runService:UnbindFromRenderStep(name)
+    self.bindings[name] = nil
+end
+local inputService = {
+    InputBegan = signal(), InputChanged = signal(), InputEnded = signal(),
+    WindowFocusReleased = signal(), WindowFocused = signal(), TextBoxFocused = signal(),
+    mouse = vector(100, 133),
+    keys = {},
+}
+function inputService:GetMouseLocation() return self.mouse end
+function inputService:GetFocusedTextBox() return self.focusedTextBox end
+function inputService:IsKeyDown(key) return self.keys[key] or false end
+local guiService = { MenuIsOpen = false, MenuOpened = signal(), MotionChanged = signal() }
+function guiService:GetGuiInset() return vector(0, 36), vector(0, 0) end
+function guiService:GetPropertyChangedSignal(name)
+    assert(name == "ReducedMotionEnabled")
+    return self.MotionChanged
+end
+local function camera()
+    return {
+        CFrame = frame(0, 0, 0),
+        Focus = frame(0, 0, 20), CameraType = "Custom",
+        ViewportSize = vector(800, 600),
+        WorldToViewportPoint = function(self, point)
+            if self.misaligned then return vector(0, 0, 20), true end
+            if self.CFrame.BackVector then
+                local p = self.CFrame:PointToObjectSpace(point)
+                local depth = -p.Z
+                local screen = vector(400+p.X*380/depth,300-p.Y*380/depth,depth)
+                return screen, depth>0 and screen.X>=0 and screen.X<800 and screen.Y>=0 and screen.Y<600
+            end
+            if self.CFrame.AimedAt == point and not self.misaligned then
+                local aim = self.aimPixel or (self.cursorAim and (inputService.mouse - vector(0, 36))) or vector(400, 300)
+                return vector(aim.X, aim.Y, 20), true
+            end
+            return vector(100 + point.X, 100 - point.Y, point.Z), point.Z > 0
+        end,
+        ViewportPointToRay = function(self, x, y)
+            self.aimPixel = vector(x, y)
+            return { Direction = self.CFrame:VectorToWorldSpace(vector((x-400)/380,-(y-300)/380,-1).Unit) }
+        end,
+    }
+end
+
+-- Mock HttpService serialization with immutable payload snapshots. Roblox owns
+-- the JSON parser; these tests exercise our file handling and schema validation.
+local function copy(value)
+    if type(value) ~= "table" then return value end
+    local result = {}
+    for key, item in pairs(value) do result[key] = copy(item) end
+    return result
+end
+local Storage = { files = {}, payloads = {}, writes = 0, nextId = 0 }
+local Warnings = {}
+local httpService = {}
+function httpService:JSONEncode(value)
+    if Storage.failEncode then error("Encoding failed") end
+    Storage.nextId = Storage.nextId + 1
+    local token = "mock-json:" .. Storage.nextId
+    Storage.payloads[token] = copy(value)
+    return token
+end
+function httpService:JSONDecode(value)
+    if not Storage.payloads[value] then error("Malformed JSON") end
+    return copy(Storage.payloads[value])
+end
+local function readFile(path)
+    if Storage.failRead then error("Read failed") end
+    assert(Storage.files[path], "Missing file")
+    return Storage.files[path]
+end
+local function writeFile(path, contents)
+    if Storage.failWrite then error("Write failed") end
+    Storage.files[path] = contents
+    Storage.writes = Storage.writes + 1
+end
+local function isFile(path) return Storage.files[path] ~= nil end
+local Clock = 0
+local RayHit = nil
+local replicatedStorage = {}
+function replicatedStorage:FindFirstChild(name) return self[name] end
+
+local tweenService = { created = {}, deferred = false }
+function tweenService:Create(object, info, goals)
+    local tween = { object = object, info = info, goals = goals, Completed = signal() }
+    function tween:Complete()
+        if self.cancelled or self.finished then return end
+        self.finished = true
+        for key, value in pairs(self.goals) do self.object[key] = value end
+        self.Completed:Fire("Completed")
+    end
+    function tween:Play()
+        if not tweenService.deferred then self:Complete() end
+    end
+    function tween:Cancel()
+        self.cancelled = true
+        self.Completed:Fire("Cancelled")
+    end
+    table.insert(self.created, tween)
+    return tween
+end
+
+local environment = setmetatable({
+    game = {
+        PlaceId = 0,
+        GetService = function(_, name)
+            if name == "Players" then return players end
+            if name == "RunService" then return runService end
+            if name == "UserInputService" then return inputService end
+            if name == "GuiService" then return guiService end
+            if name == "HttpService" then return httpService end
+            if name == "ReplicatedStorage" then return replicatedStorage end
+            if name == "TweenService" then return tweenService end
+            error("Unexpected service " .. name)
+        end,
+    },
+    workspace = {
+        CurrentCamera = camera(), Gravity = 196.2,
+        FindFirstChild = function(self, name) return self[name] end,
+        Raycast = function() return RayHit end,
+    },
+    shared = {},
+    readfile = readFile, writefile = writeFile, isfile = isFile,
+    Drawing = {
+        new = function(kind)
+            local object = { kind = kind, TextBounds = vector(40, 20) }
+            function object:Remove()
+                assert(not self.removed, "Drawing removed twice")
+                self.removed = true
+            end
+            table.insert(Drawings, object)
+            return object
+        end,
+    },
+    Instance = { new = instance },
+    Vector2 = { new = vector },
+    Vector3 = { new = vector, zero = vector(0, 0, 0) },
+    RaycastParams = { new = function() return {} end },
+    CFrame = {
+        fromMatrix = function(position, right, up, back)
+            local result = frame(position)
+            result.RightVector, result.UpVector, result.BackVector = right, up, back
+            result.LookVector = back * -1
+            return result
+        end,
+        new = frame,
+        lookAt = function(origin, target)
+            local result = frame(origin.X, origin.Y, origin.Z)
+            result.AimedAt = target
+            return result
+        end,
+    },
+    Color3 = { fromRGB = function(r, g, b) return { r, g, b } end },
+    UDim = { new = function(...) return { ... } end },
+    UDim2 = {
+        new = function(xs, xo, ys, yo)
+            return { X = { Scale = xs, Offset = xo }, Y = { Scale = ys, Offset = yo } }
+        end,
+        fromOffset = function(x, y)
+            return { X = { Scale = 0, Offset = x }, Y = { Scale = 0, Offset = y } }
+        end,
+    },
+    Enum = {
+        EasingStyle = { Quart = "Quart" },
+        EasingDirection = { Out = "Out" },
+        PlaybackState = { Completed = "Completed" },
+        ApplyStrokeMode = { Border = "Border" },
+        ZIndexBehavior = { Sibling = "Sibling" },
+        Font = { GothamSemibold = "GothamSemibold" },
+        TextXAlignment = { Left = "Left" },
+        UserInputType = {
+            MouseButton1 = "MouseButton1", MouseButton2 = "MouseButton2", MouseButton3 = "MouseButton3",
+            MouseMovement = "MouseMovement", Touch = "Touch",
+        },
+        RenderPriority = { Camera = { Value = 200 } },
+        KeyCode = setmetatable({}, { __index = function(_, key) return key end }),
+        HumanoidStateType = { Physics = "Physics", GettingUp = "GettingUp" },
+        ActuatorRelativeTo = { World = "World" },
+        VelocityConstraintMode = { Vector = "Vector" },
+        OrientationAlignmentMode = { OneAttachment = "OneAttachment" },
+        ForceLimitMode = { Magnitude = "Magnitude" },
+        CameraType = { Scriptable = "Scriptable", Custom = "Custom" },
+        MouseBehavior = { LockCenter = "LockCenter", Default = "Default" },
+        RaycastFilterType = { Exclude = "Exclude" },
+    },
+    TweenInfo = { new = function(time, style, direction) return { Time = time, Style = style, Direction = direction } end },
+    math = setmetatable({ atan2 = function(y,x) return math.atan(y,x) end,
+        clamp = function(n, low, high) return math.max(low, math.min(n, high)) end }, { __index = math }),
+    warn = function(message) table.insert(Warnings, message) end,
+    print = function() end,
+    typeof = function(value) return getmetatable(value) == Vector and "Vector3" or type(value) end,
+    os = { clock = function() return Clock end },
+}, { __index = _G })
+
+local passed = 0
+local function check(name, callback)
+    callback()
+    passed = passed + 1
+    print("PASS " .. name)
+end
+local function run()
+    assert(loadfile(HubScriptPath, "t", environment))()
+end
+local function find(name)
+    for index = #Instances, 1, -1 do
+        if Instances[index].Name == name and not Instances[index].destroyed then
+            return Instances[index]
+        end
+    end
+    error("Missing UI object " .. name)
+end
+local function tick() runService.Heartbeat:Fire() end
+local function render()
+    for _, binding in pairs(runService.bindings) do binding.callback() end
+end
+local function input(kind, x, y)
+    return { UserInputType = kind, Position = vector(x or 0, y or 0) }
+end
+local rightMouse = input("MouseButton2")
+local function pressRMB(processed) inputService.InputBegan:Fire(rightMouse, processed or false) end
+local function releaseRMB() inputService.InputEnded:Fire(rightMouse) end
+local function resetCamera() environment.workspace.CurrentCamera = camera() end
+local function assertHidden(first, last)
+    for index = first or 1, last or #Drawings do
+        assert(not Drawings[index].Visible, "Drawing is visible: " .. index)
+    end
+end
+
+run()
+check("standalone startup excludes the local player", function()
+    assert(#Drawings == 13)
+    assert(find("DersHood").Parent == playerGui)
+    assert(find("EnabledToggle").Text == "Player ESP: ON")
+    assert(find("ShowNameToggle").Text == "Show Names: ON")
+end)
+check("draws twelve edges and a username", function()
+    tick()
+    for index = 1, 12 do assert(Drawings[index].Visible) end
+    assert(Drawings[13].Visible and Drawings[13].Text == "Remote")
+end)
+check("names toggle leaves boxes visible", function()
+    find("ShowNameToggle").Activated:Fire()
+    assert(not Drawings[13].Visible)
+    tick()
+    assert(Drawings[1].Visible and not Drawings[13].Visible)
+    find("ShowNameToggle").Activated:Fire()
+    tick()
+    assert(Drawings[13].Visible)
+end)
+check("master toggle hides immediately and retains names preference", function()
+    find("EnabledToggle").Activated:Fire()
+    assertHidden()
+    find("ShowNameToggle").Activated:Fire()
+    tick()
+    assertHidden()
+    find("EnabledToggle").Activated:Fire()
+    tick()
+    assert(Drawings[1].Visible and not Drawings[13].Visible)
+    find("ShowNameToggle").Activated:Fire()
+end)
+check("missing character hides all drawings", function()
+    remotePlayer.Character = nil
+    tick()
+    assertHidden()
+end)
+check("respawn restores drawings", function()
+    remotePlayer.Character = character(25)
+    tick()
+    assert(Drawings[1].Visible and Drawings[13].Visible)
+end)
+check("incomplete streamed character hides and recovers", function()
+    local head = remotePlayer.Character.Head
+    remotePlayer.Character.Head = nil
+    tick()
+    assertHidden()
+    remotePlayer.Character.Head = head
+    tick()
+    assert(Drawings[1].Visible)
+end)
+check("dead characters hide", function()
+    remotePlayer.Character.Humanoid.Health = 0
+    tick()
+    assertHidden()
+    remotePlayer.Character.Humanoid.Health = 100
+end)
+check("characters beyond maximum distance hide", function()
+    remotePlayer.Character = character(26000)
+    tick()
+    assertHidden()
+end)
+check("characters behind the camera hide", function()
+    remotePlayer.Character = character(-20)
+    tick()
+    assertHidden()
+    remotePlayer.Character = character(20)
+end)
+check("offscreen characters hide", function()
+    environment.workspace.CurrentCamera.WorldToViewportPoint = function(_, point)
+        return vector(10000, 10000, point.Z), false
+    end
+    tick()
+    assertHidden()
+end)
+check("camera loss and replacement recover", function()
+    environment.workspace.CurrentCamera = nil
+    tick()
+    assertHidden()
+    environment.workspace.CurrentCamera = camera()
+    tick()
+    assert(Drawings[1].Visible and Drawings[13].Visible)
+end)
+check("player join creates one drawing set", function()
+    local newcomer = { Name = "New", Character = character(30) }
+    players.PlayerAdded:Fire(newcomer)
+    players.PlayerAdded:Fire(newcomer)
+    assert(#Drawings == 26)
+    tick()
+    assert(Drawings[26].Text == "New" and Drawings[26].Visible)
+    players.PlayerRemoving:Fire(newcomer)
+    for index = 14, 26 do assert(Drawings[index].removed) end
+end)
+check("player departure removes drawings", function()
+    players.PlayerRemoving:Fire(remotePlayer)
+    for index = 1, 13 do assert(Drawings[index].removed) end
+    players.PlayerAdded:Fire(remotePlayer)
+    tick()
+end)
+check("hide/show keeps its button and ESP active", function()
+    local panel = find("DersHoodControls")
+    local button = find("ToggleUI")
+    button.Activated:Fire()
+    assert(not panel.Visible and button.Visible and button.Text == "Show Ders Hood UI")
+    tick()
+    assert(Drawings[#Drawings].Visible)
+    button.Activated:Fire()
+    assert(panel.Visible and button.Text == "Hide Ders Hood UI")
+end)
+check("mouse drag moves the panel from its title", function()
+    local panel = find("DersHoodControls")
+    local start = panel.Position
+    find("DragHandle").InputBegan:Fire(input("MouseButton1", 20, 60))
+    inputService.InputChanged:Fire(input("MouseMovement", 80, 120))
+    assert(panel.Position.X.Offset == start.X.Offset + 60)
+    assert(panel.Position.Y.Offset == start.Y.Offset + 60)
+    inputService.InputEnded:Fire(input("MouseButton1"))
+    local position = panel.Position
+    inputService.InputChanged:Fire(input("MouseMovement", 120, 160))
+    assert(panel.Position == position)
+end)
+check("drag clamps the full panel inside the viewport", function()
+    local panel = find("DersHoodControls")
+    find("DragHandle").InputBegan:Fire(input("MouseButton1", 0, 0))
+    inputService.InputChanged:Fire(input("MouseMovement", 10000, 10000))
+    assert(panel.Position.X.Offset == 550 and panel.Position.Y.Offset == 564 - panel.Size.Y.Offset)
+    inputService.InputChanged:Fire(input("MouseMovement", -10000, -10000))
+    assert(panel.Position.X.Offset == 0 and panel.Position.Y.Offset == 0)
+    inputService.InputEnded:Fire(input("MouseButton1"))
+end)
+check("touch drag ignores other fingers and ends on release", function()
+    local panel = find("DersHoodControls")
+    local touch = input("Touch", 20, 20)
+    local other = input("Touch", 90, 90)
+    find("DragHandle").InputBegan:Fire(touch)
+    local position = panel.Position
+    find("DragHandle").InputBegan:Fire(other)
+    inputService.InputChanged:Fire(other)
+    assert(panel.Position == position)
+    touch.Position = vector(70, 80)
+    inputService.InputChanged:Fire(touch)
+    assert(panel.Position.X.Offset == 50 and panel.Position.Y.Offset == 60)
+    inputService.InputEnded:Fire(other)
+    touch.Position = vector(80, 90)
+    inputService.InputChanged:Fire(touch)
+    assert(panel.Position.X.Offset == 60 and panel.Position.Y.Offset == 70)
+    inputService.InputEnded:Fire(touch)
+    position = panel.Position
+    touch.Position = vector(100, 100)
+    inputService.InputChanged:Fire(touch)
+    assert(panel.Position == position)
+end)
+check("hiding during a drag cancels that drag", function()
+    local panel = find("DersHoodControls")
+    find("DragHandle").InputBegan:Fire(input("MouseButton1", 20, 20))
+    find("ToggleUI").Activated:Fire()
+    find("ToggleUI").Activated:Fire()
+    local position = panel.Position
+    inputService.InputChanged:Fire(input("MouseMovement", 200, 200))
+    assert(panel.Position == position)
+end)
+check("aimlock starts disabled and RMB alone does nothing", function()
+    assert(find("AimlockToggle").Text == "Aimlock: OFF")
+    resetCamera()
+    local before = environment.workspace.CurrentCamera.CFrame
+    pressRMB()
+    render()
+    assert(environment.workspace.CurrentCamera.CFrame == before)
+    releaseRMB()
+end)
+check("enabled aimlock waits for RMB", function()
+    find("AimlockToggle").Activated:Fire()
+    assert(find("AimlockToggle").Text == "Aimlock: ON")
+    local before = environment.workspace.CurrentCamera.CFrame
+    render()
+    assert(environment.workspace.CurrentCamera.CFrame == before)
+    assert(runService.bindings["DersHood-Aimlock"].priority == 201)
+end)
+check("holding RMB aims at the remote player's head", function()
+    pressRMB()
+    render()
+    assert(environment.workspace.CurrentCamera.CFrame.AimedAt == remotePlayer.Character.Head.Position)
+    assert(find("AimStatus").Text:find("Locked: Remote", 1, true))
+    assert(environment.workspace.CurrentCamera.CFrame.Position.Magnitude == 0)
+end)
+check("releasing RMB stops immediately", function()
+    releaseRMB()
+    resetCamera()
+    local before = environment.workspace.CurrentCamera.CFrame
+    render()
+    assert(environment.workspace.CurrentCamera.CFrame == before)
+    assert(find("AimStatus").Text == "Hold RMB to aim | inactive")
+end)
+check("processed input and text entry do not start aimlock", function()
+    pressRMB(true)
+    render()
+    assert(not environment.workspace.CurrentCamera.CFrame.AimedAt)
+    inputService.focusedTextBox = {}
+    pressRMB()
+    render()
+    assert(not environment.workspace.CurrentCamera.CFrame.AimedAt)
+    inputService.focusedTextBox = nil
+    releaseRMB()
+end)
+check("target acquisition honors the cursor radius", function()
+    inputService.mouse = vector(1000, 1000)
+    pressRMB()
+    render()
+    assert(not environment.workspace.CurrentCamera.CFrame.AimedAt)
+    assert(find("AimStatus").Text:find("searching", 1, true))
+    releaseRMB()
+    inputService.mouse = vector(100, 133)
+end)
+check("a nearer player does not steal an existing lock", function()
+    local newcomer = { Name = "Nearer", Character = character(30) }
+    newcomer.Character.Head.Position = vector(49, 3, 30)
+    pressRMB()
+    render()
+    players.PlayerAdded:Fire(newcomer)
+    inputService.mouse = vector(149, 133)
+    render()
+    assert(environment.workspace.CurrentCamera.CFrame.AimedAt == remotePlayer.Character.Head.Position)
+    releaseRMB()
+    pressRMB()
+    render()
+    assert(environment.workspace.CurrentCamera.CFrame.AimedAt == newcomer.Character.Head.Position)
+    players.PlayerRemoving:Fire(newcomer)
+    render()
+    assert(environment.workspace.CurrentCamera.CFrame.AimedAt == remotePlayer.Character.Head.Position)
+    releaseRMB()
+    inputService.mouse = vector(100, 133)
+end)
+check("aimlock works with ESP disabled and UI hidden", function()
+    find("EnabledToggle").Activated:Fire()
+    find("ToggleUI").Activated:Fire()
+    resetCamera()
+    pressRMB()
+    render()
+    assert(environment.workspace.CurrentCamera.CFrame.AimedAt == remotePlayer.Character.Head.Position)
+    find("ToggleUI").Activated:Fire()
+    find("EnabledToggle").Activated:Fire()
+    releaseRMB()
+end)
+check("dead and missing targets do not move the camera", function()
+    pressRMB()
+    remotePlayer.Character.Humanoid.Health = 0
+    resetCamera()
+    render()
+    assert(not environment.workspace.CurrentCamera.CFrame.AimedAt)
+    local saved = remotePlayer.Character
+    remotePlayer.Character = nil
+    render()
+    assert(not environment.workspace.CurrentCamera.CFrame.AimedAt)
+    remotePlayer.Character = character(20)
+    render()
+    assert(environment.workspace.CurrentCamera.CFrame.AimedAt == remotePlayer.Character.Head.Position)
+    assert(saved ~= remotePlayer.Character)
+    releaseRMB()
+end)
+check("aimlock handles camera replacement while held", function()
+    pressRMB()
+    environment.workspace.CurrentCamera = nil
+    render()
+    resetCamera()
+    render()
+    assert(environment.workspace.CurrentCamera.CFrame.AimedAt == remotePlayer.Character.Head.Position)
+    releaseRMB()
+end)
+check("local death suspends aimlock", function()
+    localPlayer.Character.Humanoid.Health = 0
+    resetCamera()
+    pressRMB()
+    render()
+    assert(not environment.workspace.CurrentCamera.CFrame.AimedAt)
+    localPlayer.Character.Humanoid.Health = 100
+    releaseRMB()
+end)
+check("focus loss cancels aiming and dragging", function()
+    pressRMB()
+    render()
+    find("DragHandle").InputBegan:Fire(input("MouseButton1", 20, 20))
+    inputService.WindowFocusReleased:Fire()
+    resetCamera()
+    local position = find("DersHoodControls").Position
+    inputService.InputChanged:Fire(input("MouseMovement", 400, 400))
+    render()
+    assert(find("DersHoodControls").Position == position)
+    assert(not environment.workspace.CurrentCamera.CFrame.AimedAt)
+end)
+check("opening chat or the game menu releases aimlock", function()
+    for _, event in ipairs({ inputService.TextBoxFocused, guiService.MenuOpened }) do
+        pressRMB()
+        render()
+        event:Fire()
+        resetCamera()
+        render()
+        assert(not environment.workspace.CurrentCamera.CFrame.AimedAt)
+    end
+    guiService.MenuIsOpen = true
+    pressRMB()
+    render()
+    assert(not environment.workspace.CurrentCamera.CFrame.AimedAt)
+    guiService.MenuIsOpen = false
+end)
+check("disabling aimlock releases it until a fresh RMB press", function()
+    pressRMB()
+    render()
+    find("AimlockToggle").Activated:Fire()
+    resetCamera()
+    render()
+    assert(not environment.workspace.CurrentCamera.CFrame.AimedAt)
+    find("AimlockToggle").Activated:Fire()
+    render()
+    assert(not environment.workspace.CurrentCamera.CFrame.AimedAt)
+    releaseRMB()
+end)
+check("rerun unloads the prior instance", function()
+    local previous = environment.shared.DersHood
+    local oldGui = find("DersHood")
+    local oldCount = #Drawings
+    run()
+    assert(previous ~= environment.shared.DersHood)
+    assert(oldGui.destroyed)
+    for index = 1, oldCount do assert(Drawings[index].removed) end
+    assert(#Drawings == oldCount + 13)
+    tick()
+    assert(Drawings[#Drawings].Visible)
+end)
+check("unload removes drawings and disconnects callbacks", function()
+    local controller = environment.shared.DersHood
+    find("Unload").Activated:Fire()
+    assert(environment.shared.DersHood == nil)
+    for _, drawing in ipairs(Drawings) do assert(drawing.removed) end
+    assert(next(runService.bindings) == nil)
+    for _, event in ipairs({
+        runService.Heartbeat, runService.PreSimulation, runService.PostSimulation,
+        localPlayer.CharacterRemoving, players.PlayerAdded, players.PlayerRemoving,
+        inputService.InputBegan, inputService.InputChanged, inputService.InputEnded,
+        inputService.WindowFocusReleased, inputService.TextBoxFocused, guiService.MenuOpened,
+    }) do
+        for _, connection in ipairs(event.listeners) do assert(not connection.Connected) end
+    end
+    controller.Unload()
+    local count = #Drawings
+    players.PlayerAdded:Fire({ Name = "AfterUnload" })
+    pressRMB()
+    tick()
+    render()
+    assert(#Drawings == count)
+end)
+check("external GUI destruction also cleans up", function()
+    run()
+    find("DersHood"):Destroy()
+    assert(environment.shared.DersHood == nil)
+    assert(next(runService.bindings) == nil)
+    for _, drawing in ipairs(Drawings) do assert(drawing.removed) end
+end)
+check("missing Drawing API reports a clear failure", function()
+    local drawingAPI = environment.Drawing
+    environment.Drawing = false
+    local ok, message = pcall(run)
+    assert(not ok and tostring(message):find("requires the Drawing API", 1, true))
+    environment.Drawing = drawingAPI
+end)
+
+assert(#Warnings == 0, "Unexpected warning in existing behavior checks")
+
+local function saved()
+    return httpService:JSONDecode(assert(Storage.files["ders_hood_settings.json"]))
+end
+local function unload()
+    if environment.shared.DersHood then environment.shared.DersHood.Unload() end
+end
+local function fresh(payload)
+    unload()
+    Storage.files = {}
+    if payload ~= nil then
+        Storage.files["ders_hood_settings.json"] = httpService:JSONEncode(payload)
+    end
+    environment.shared = {}
+    Warnings = {}
+    resetCamera()
+    run()
+end
+
+check("missing settings file uses defaults without creating a file", function()
+    fresh()
+    assert(find("EnabledToggle").Text == "Player ESP: ON")
+    assert(find("ShowNameToggle").Text == "Show Names: ON")
+    assert(find("AimlockToggle").Text == "Aimlock: OFF")
+    assert(find("DersHoodControls").Position.X.Offset == 12)
+    assert(find("DersHoodControls").Position.Y.Offset == 54)
+    assert(Storage.files["ders_hood_settings.json"] == nil and #Warnings == 0)
+end)
+check("each feature toggle saves its current value", function()
+    find("EnabledToggle").Activated:Fire()
+    assert(saved().Version == 1 and saved().Settings.Enabled == false)
+    find("ShowNameToggle").Activated:Fire()
+    assert(saved().Settings.ShowName == false)
+    find("AimlockToggle").Activated:Fire()
+    local state = saved()
+    assert(state.Settings.Aimlock == true)
+    assert(state.Settings.MaxDistance == 25000 and state.Settings.TextSize == 20)
+    assert(state.Settings.AimRadius == 200)
+    assert(state.Aiming == nil and state.AimTarget == nil)
+end)
+check("panel position saves on release rather than every drag update", function()
+    local before = Storage.writes
+    find("DragHandle").InputBegan:Fire(input("MouseButton1", 20, 60))
+    inputService.InputChanged:Fire(input("MouseMovement", 80, 120))
+    inputService.InputChanged:Fire(input("MouseMovement", 100, 140))
+    assert(Storage.writes == before)
+    inputService.InputEnded:Fire(input("MouseButton1"))
+    assert(Storage.writes == before + 1)
+    assert(saved().PanelPosition.X == 92 and saved().PanelPosition.Y == 134)
+end)
+check("visibility saves and restores with settings across a new session", function()
+    find("ToggleUI").Activated:Fire()
+    assert(saved().PanelVisible == false)
+    unload()
+    environment.shared = {}
+    run()
+    assert(find("EnabledToggle").Text == "Player ESP: OFF")
+    assert(find("ShowNameToggle").Text == "Show Names: OFF")
+    assert(find("AimlockToggle").Text == "Aimlock: ON")
+    assert(not find("DersHoodControls").Visible)
+    assert(find("ToggleUI").Visible and find("ToggleUI").Text == "Show Ders Hood UI")
+    assert(find("DersHoodControls").Position.X.Offset == 92)
+    assert(find("DersHoodControls").Position.Y.Offset == 134)
+    resetCamera()
+    render()
+    assert(not environment.workspace.CurrentCamera.CFrame.AimedAt)
+end)
+check("saved numeric settings reach ESP rendering", function()
+    fresh({ Version = 1, Settings = { TextSize = 14, MaxDistance = 100, AimRadius = 50 } })
+    assert(Drawings[#Drawings].Size == 14)
+    remotePlayer.Character = character(150)
+    tick()
+    assert(not Drawings[#Drawings].Visible)
+    remotePlayer.Character = character(20)
+    tick()
+    assert(Drawings[#Drawings].Visible)
+    find("ShowNameToggle").Activated:Fire()
+    assert(saved().Settings.AimRadius == 50)
+end)
+check("restore clamps position for a smaller viewport", function()
+    fresh({ Version = 1, PanelPosition = { X = 2000, Y = 2000 } })
+    assert(find("DersHoodControls").Position.X.Offset == 550)
+    assert(find("DersHoodControls").Position.Y.Offset == 564 - find("DersHoodControls").Size.Y.Offset)
+end)
+check("position restored before a camera exists clamps when one appears", function()
+    unload()
+    Storage.files["ders_hood_settings.json"] = httpService:JSONEncode({
+        Version = 1, PanelPosition = { X = 2000, Y = 2000 },
+    })
+    environment.workspace.CurrentCamera = nil
+    run()
+    assert(find("DersHoodControls").Position.X.Offset == 2000)
+    resetCamera()
+    tick()
+    assert(find("DersHoodControls").Position.X.Offset == 550)
+    assert(find("DersHoodControls").Position.Y.Offset == 564 - find("DersHoodControls").Size.Y.Offset)
+end)
+check("invalid setting types and nonfinite numbers fall back to defaults", function()
+    fresh({ Version = 1, Settings = {
+        Enabled = "false", ShowName = 0, Aimlock = {},
+        MaxDistance = math.huge, TextSize = 0 / 0, AimRadius = -10,
+        Unexpected = true,
+    } })
+    assert(find("EnabledToggle").Text == "Player ESP: ON")
+    assert(find("ShowNameToggle").Text == "Show Names: ON")
+    assert(find("AimlockToggle").Text == "Aimlock: OFF")
+    assert(Drawings[#Drawings].Size == 20 and #Warnings == 1)
+    find("ShowNameToggle").Activated:Fire()
+    local state = saved().Settings
+    assert(state.MaxDistance == 25000 and state.TextSize == 20 and state.AimRadius == 200)
+    assert(state.Unexpected == nil)
+end)
+check("out-of-range numeric settings fall back to defaults", function()
+    fresh({ Version = 1, Settings = { MaxDistance = 0, TextSize = 100, AimRadius = 10000 } })
+    find("EnabledToggle").Activated:Fire()
+    local state = saved().Settings
+    assert(state.MaxDistance == 25000 and state.TextSize == 20 and state.AimRadius == 200)
+end)
+check("invalid position and visibility retain UI defaults", function()
+    for _, position in ipairs({
+        { X = "12", Y = 50 }, { X = -1, Y = 50 },
+        { X = math.huge, Y = 50 }, { X = 0 / 0, Y = 50 },
+    }) do
+        fresh({ Version = 1, PanelPosition = position, PanelVisible = "false" })
+        assert(find("DersHoodControls").Position.X.Offset == 12)
+        assert(find("DersHoodControls").Position.Y.Offset == 54)
+        assert(find("DersHoodControls").Visible)
+    end
+end)
+check("unknown save versions and non-table payloads retain defaults", function()
+    for _, payload in ipairs({ { Version = 99, Settings = { Enabled = false } }, "text", false }) do
+        fresh(payload)
+        assert(find("EnabledToggle").Text == "Player ESP: ON")
+        assert(#Warnings == 1)
+    end
+end)
+check("corrupt and oversized files do not prevent startup", function()
+    for _, contents in ipairs({ "", "{broken", string.rep("x", 16385) }) do
+        unload()
+        Storage.files["ders_hood_settings.json"] = contents
+        Warnings = {}
+        run()
+        assert(find("EnabledToggle").Text == "Player ESP: ON")
+        assert(#Warnings == 1 and Warnings[1]:find("load failed", 1, true))
+    end
+end)
+check("read failures leave controls working", function()
+    unload()
+    Storage.failRead = true
+    Warnings = {}
+    run()
+    assert(find("ShowNameToggle").Text == "Show Names: ON")
+    assert(#Warnings == 1 and Warnings[1]:find("load failed", 1, true))
+    Storage.failRead = false
+end)
+check("write failures retain active settings and warn once", function()
+    fresh()
+    Storage.failWrite = true
+    find("EnabledToggle").Activated:Fire()
+    find("ShowNameToggle").Activated:Fire()
+    assert(find("EnabledToggle").Text == "Player ESP: OFF")
+    assert(find("ShowNameToggle").Text == "Show Names: OFF")
+    assert(#Warnings == 1 and Warnings[1]:find("save failed", 1, true))
+    Storage.failWrite = false
+    find("AimlockToggle").Activated:Fire()
+    assert(saved().Settings.Enabled == false)
+end)
+check("encoding failures preserve the previously saved file", function()
+    fresh()
+    find("EnabledToggle").Activated:Fire()
+    local previous = Storage.files["ders_hood_settings.json"]
+    Storage.failEncode = true
+    find("ShowNameToggle").Activated:Fire()
+    assert(Storage.files["ders_hood_settings.json"] == previous)
+    assert(find("ShowNameToggle").Text == "Show Names: OFF")
+    assert(#Warnings == 1)
+    Storage.failEncode = false
+end)
+check("missing file APIs retain functional controls and cleanup", function()
+    unload()
+    environment.readfile, environment.writefile, environment.isfile = false, false, false
+    Warnings = {}
+    run()
+    find("ShowNameToggle").Activated:Fire()
+    find("ToggleUI").Activated:Fire()
+    assert(find("ShowNameToggle").Text == "Show Names: OFF")
+    assert(not find("DersHoodControls").Visible)
+    assert(#Warnings == 1 and Warnings[1]:find("file APIs are missing", 1, true))
+    unload()
+    assert(environment.shared.DersHood == nil)
+    environment.readfile, environment.writefile, environment.isfile = readFile, writeFile, isFile
+end)
+check("existing saves load without the optional isfile API", function()
+    Storage.files["ders_hood_settings.json"] = httpService:JSONEncode({ Version = 1, Settings = { ShowName = false } })
+    environment.isfile = false
+    Warnings = {}
+    run()
+    assert(find("ShowNameToggle").Text == "Show Names: OFF" and #Warnings == 0)
+    environment.isfile = isFile
+end)
+check("focus loss and unload save the final dragged position", function()
+    fresh()
+    find("DragHandle").InputBegan:Fire(input("MouseButton1", 20, 60))
+    inputService.InputChanged:Fire(input("MouseMovement", 120, 160))
+    inputService.WindowFocusReleased:Fire()
+    assert(saved().PanelPosition.X == 112 and saved().PanelPosition.Y == 154)
+    find("DragHandle").InputBegan:Fire(input("MouseButton1", 20, 60))
+    inputService.InputChanged:Fire(input("MouseMovement", 40, 80))
+    unload()
+    assert(saved().PanelPosition.X == 132 and saved().PanelPosition.Y == 174)
+    assert(environment.shared.DersHood == nil and next(runService.bindings) == nil)
+end)
+
+local function physics()
+    runService.PreSimulation:Fire(1 / 60)
+    runService.PostSimulation:Fire(1 / 60)
+end
+local function makeTool()
+    local tool = {
+        Name = "Test Weapon", Enabled = true, RequiresHandle = true,
+        Parent = localPlayer.Character, activations = 0, deactivations = 0,
+        Handle = { Position = vector(0, 0, 20), IsA = function(_, kind) return kind == "BasePart" end },
+        Ammo = { Value = 6, IsA = function(_, kind) return kind == "IntValue" end },
+        MaxAmmo = { Value = 6, IsA = function(_, kind) return kind == "IntValue" end },
+    }
+    function tool:IsA(kind) return kind == "Tool" end
+    function tool:FindFirstChild(name) return self[name] end
+    function tool.Handle:FindFirstChild(name) return self[name] end
+    function tool:Activate() self.activations = self.activations + 1; self.held = true end
+    function tool:Deactivate() self.deactivations = self.deactivations + 1; self.held = false end
+    localPlayer.Character.Gun = tool
+    return tool
+end
+local function enterTarget(value)
+    find("AutoKillTargetInput").Text = value
+    find("AutoKillTargetInput").FocusLost:Fire()
+end
+local function assertAutoCrosshairAligned()
+    local cam = environment.workspace.CurrentCamera
+    local point, visible = cam:WorldToViewportPoint(remotePlayer.Character.Head.Position)
+    local pointer = inputService.mouse - vector(0,36)
+    assert(visible and (vector(point.X,point.Y)-pointer).Magnitude <= 2)
+    assert(math.abs(cam.CFrame.RightVector.Y) < 0.000001 and cam.CFrame.UpVector.Y > 0)
+end
+
+check("saved speed loads but flight and auto fire start off", function()
+    fresh({ Version = 1, Settings = { FlySpeed = 80, Fly = true, AutoKill = true, AutoKillTarget = "Remote" } })
+    assert(find("FlySpeedInput").Text == "80")
+    assert(find("FlyToggle").Text == "Fly (F): OFF")
+    assert(find("AutoKillToggle").Text == "Auto Kill (test): OFF")
+    assert(find("AutoKillTargetInput").Text == "Remote")
+    assert(environment.shared.DersHoodFly ~= nil)
+end)
+check("speed buttons and text entry save the shared flight speed", function()
+    find("FlyFaster").Activated:Fire()
+    assert(find("FlySpeedInput").Text == "90" and saved().Settings.FlySpeed == 90)
+    find("FlySlower").Activated:Fire()
+    assert(find("FlySpeedInput").Text == "80")
+    find("FlySpeedInput").Text = "65"
+    find("FlySpeedInput").FocusLost:Fire()
+    assert(saved().Settings.FlySpeed == 65)
+    for _, invalid in ipairs({ "bad", "1001", "-1", "nan" }) do
+        find("FlySpeedInput").Text = invalid
+        find("FlySpeedInput").FocusLost:Fire()
+        assert(find("FlySpeedInput").Text == "65")
+    end
+end)
+check("integrated flight uses the updated finite-force constraints", function()
+    find("FlyToggle").Activated:Fire()
+    assert(find("FlyToggle").Text == "Fly (F): ON")
+    inputService.keys.W = true
+    physics()
+    local velocity = find("DersHoodFlyVelocity")
+    assert(velocity.ForceLimitsEnabled)
+    assert(velocity.VectorVelocity.Magnitude == 65)
+    assert(saved().Settings.Fly == false)
+    inputService.keys = {}
+    inputService.InputBegan:Fire({ KeyCode = "F" }, false)
+    assert(find("FlyToggle").Text == "Fly (F): OFF" and velocity.destroyed)
+end)
+check("flight key speed changes update the panel and save", function()
+    inputService.InputBegan:Fire({ KeyCode = "PageUp" }, false)
+    assert(find("FlySpeedInput").Text == "75" and saved().Settings.FlySpeed == 75)
+    inputService.InputBegan:Fire({ KeyCode = "PageDown" }, false)
+    assert(find("FlySpeedInput").Text == "65")
+end)
+check("flight position-jump detection updates its UI toggle", function()
+    find("FlyToggle").Activated:Fire()
+    localPlayer.Character.HumanoidRootPart.Position = vector(500, 0, 20)
+    runService.PostSimulation:Fire(1 / 60)
+    assert(find("FlyToggle").Text == "Fly (F): OFF")
+    assert(#Warnings == 1 and Warnings[1]:find("possible correction/teleport", 1, true))
+    localPlayer.Character.HumanoidRootPart.Position = vector(0, 0, 20)
+end)
+
+local function readCallback(remote, member) return remote[member] end
+local initialAimRemote = {
+    OnClientInvoke = function(action)
+        if action == "Aim" then return vector(0, 0, -1) end
+        if action == "MOUSEPOS" then return vector(0, 0, 20) end
+    end,
+    IsA = function(_, kind) return kind == "RemoteFunction" end,
+}
+replicatedStorage.RemoteFunction = {
+    FindFirstChild = function(_, name) if name == "RemoteFunction" then return initialAimRemote end end,
+}
+environment.getcallbackvalue = readCallback
+check("auto fire requires a target and an owned gun before teleporting", function()
+    fresh()
+    find("CombatMoveToggle").Activated:Fire()
+    find("FireIntervalInput").Text="50"
+    find("FireIntervalInput").FocusLost:Fire()
+    Clock = 0
+    find("AutoKillToggle").Activated:Fire()
+    render()
+    assert(find("AutoKillStatus").Text == "Target unavailable")
+    enterTarget("Remote")
+    local before = localPlayer.Character.HumanoidRootPart.CFrame
+    render()
+    assert(find("AutoKillStatus").Text == "No gun in character or backpack")
+    assert(localPlayer.Character.HumanoidRootPart.CFrame == before)
+end)
+local tool
+check("auto kill teleports six studs behind the target before firing", function()
+    tool = makeTool()
+    local originalCamera = environment.workspace.CurrentCamera.CFrame
+    assert(tool.Ammo.Value == 6 and tool.Range == nil and tool.ShootingCooldown == nil)
+    render()
+    local root = localPlayer.Character.HumanoidRootPart
+    assert(root.CFrame.Position.Z == remotePlayer.Character.HumanoidRootPart.Position.Z + 6)
+    assert(tool.activations == 0)
+    assert(root.AssemblyLinearVelocity.Magnitude == 0)
+    assert(environment.workspace.CurrentCamera.CFrame ~= originalCamera)
+    assertAutoCrosshairAligned()
+    Clock = Clock + 0.4
+    environment.workspace.CurrentCamera.CFrame.AimedAt = remotePlayer.Character.Head.Position
+    render()
+    assert(tool.activations == 1 and tool.held)
+    render()
+    assert(tool.activations == 1 and not tool.held)
+    assert(saved().Settings.AutoKill == false)
+end)
+check("automatic firing uses aligned crosshair and faster throttled Tool taps", function()
+    local camera = environment.workspace.CurrentCamera
+    assertAutoCrosshairAligned()
+    render()
+    assert(not tool.held and tool.activations == 1)
+    Clock = Clock + 0.049
+    render()
+    assert(tool.activations == 1)
+    Clock = Clock + 0.2
+    render()
+    assert(tool.activations == 2 and tool.held)
+end)
+check("Auto Kill pauses firing when the crosshair cannot align", function()
+    local before = tool.activations
+    environment.workspace.CurrentCamera.misaligned = true
+    Clock = Clock + 1
+    render(); render()
+    assert(tool.activations == before)
+    assert(find("AutoKillStatus").Text == "Aligning crosshair with Remote")
+    assert(math.abs(environment.workspace.CurrentCamera.CFrame.RightVector.Y) < 0.000001)
+    environment.workspace.CurrentCamera.misaligned = false
+end)
+check("removed crosshair control is absent and leaves no layout gap", function()
+    for _, object in ipairs(Instances) do
+        assert(object.Name ~= "CrosshairAtCursorToggle")
+    end
+    assert(saved().Settings.CrosshairAtCursor == nil)
+    assert(find("VoidToggle").Position.Y.Offset == 360)
+    assert(find("Unload").Position.Y.Offset == 402)
+end)
+check("invalid usernames and disabled Tools do not activate", function()
+    enterTarget("  rEmOtE  ")
+    assert(saved().Settings.AutoKillTarget == "rEmOtE")
+    enterTarget("bad username")
+    assert(find("AutoKillTargetInput").Text == "rEmOtE")
+    local before = tool.activations
+    tool.Enabled = false
+    Clock = Clock + 1
+    render()
+    assert(tool.activations == before and find("AutoKillStatus").Text == "Gun not ready")
+    tool.Enabled = true
+    local handle = tool.Handle
+    tool.Handle = nil
+    render()
+    assert(tool.activations == before)
+    tool.Handle = handle
+end)
+check("dead, missing, protected and departed targets cannot trigger a teleport or shot", function()
+    local before = tool.activations
+    local rootFrame = localPlayer.Character.HumanoidRootPart.CFrame
+    remotePlayer.Character.Humanoid.Health = 0
+    render()
+    assert(tool.activations == before)
+    remotePlayer.Character.Humanoid.Health = 100
+    assert(find("AutoKillToggle").Text == "Auto Kill (test): OFF")
+    find("AutoKillToggle").Activated:Fire()
+    local target = remotePlayer.Character
+    remotePlayer.Character = nil
+    render()
+    remotePlayer.Character = target
+    target.ForceField = {}
+    render()
+    assert(find("AutoKillStatus").Text == "Target has spawn protection")
+    target.ForceField = nil
+    players.PlayerRemoving:Fire(remotePlayer)
+    render()
+    assert(tool.activations == before and localPlayer.Character.HumanoidRootPart.CFrame == rootFrame)
+    players.PlayerAdded:Fire(remotePlayer)
+end)
+check("auto kill stops on respawn and approaches the offscreen target after explicit restart", function()
+    render()
+    local before = tool.activations
+    remotePlayer.Character = character(-100)
+    Clock = Clock + 2
+    render()
+    assert(find("AutoKillToggle").Text == "Auto Kill (test): OFF")
+    assert(find("AutoKillStatus").Text == "Target respawned; stopped")
+    find("AutoKillToggle").Activated:Fire()
+    render()
+    assert(localPlayer.Character.HumanoidRootPart.CFrame.Position.Z == -94)
+    assert(tool.activations == before)
+    Clock = Clock + 0.4
+    environment.workspace.CurrentCamera.CFrame.AimedAt = remotePlayer.Character.Head.Position
+    render(); render()
+    assert(tool.activations == before + 1)
+end)
+check("moving targets are followed without teleporting every frame", function()
+    local targetRoot = remotePlayer.Character.HumanoidRootPart
+    targetRoot.Position = vector(0, 0, -130)
+    targetRoot.CFrame = frame(0, 0, -130)
+    local root = localPlayer.Character.HumanoidRootPart
+    render()
+    assert(root.CFrame.Position.Z == -94)
+    Clock = Clock + 1
+    render()
+    assert(root.CFrame.Position.Z == -124)
+end)
+check("anchored local characters cannot teleport or fire", function()
+    local before = tool.activations
+    localPlayer.Character.HumanoidRootPart.Anchored = true
+    Clock = Clock + 1
+    render()
+    assert(tool.activations == before)
+    localPlayer.Character.HumanoidRootPart.Anchored = false
+end)
+check("death, typing and focus loss stop weapon activation", function()
+    local before = tool.activations
+    localPlayer.Character.Humanoid.Health = 0
+    render()
+    localPlayer.Character.Humanoid.Health = 100
+    inputService.focusedTextBox = {}
+    render()
+    inputService.focusedTextBox = nil
+    assert(tool.activations == before)
+    inputService.WindowFocusReleased:Fire()
+    assert(not tool.held and find("AutoKillToggle").Text == "Auto Kill (test): OFF")
+end)
+check("auto kill disables flight and unload releases everything", function()
+    find("FlyToggle").Activated:Fire()
+    local velocity = find("DersHoodFlyVelocity")
+    find("AutoKillToggle").Activated:Fire()
+    assert(velocity.destroyed and find("FlyToggle").Text == "Fly (F): OFF")
+    render()
+    Clock = Clock + 0.4
+    render(); render()
+    unload()
+    assert(not tool.held and environment.shared.DersHood == nil and environment.shared.DersHoodFly == nil)
+    assert(next(runService.bindings) == nil)
+    localPlayer.Character.Gun = nil
+end)
+check("unconfirmed teleport disables auto fire without moving the camera", function()
+    fresh()
+    tool = makeTool()
+    enterTarget("Remote")
+    local model = localPlayer.Character
+    local oldPivot = model.PivotTo
+    model.HumanoidRootPart.Position = vector(500, 0, 0)
+    model.HumanoidRootPart.CFrame = frame(500, 0, 0)
+    model.PivotTo = function() end
+    local cameraFrame = environment.workspace.CurrentCamera.CFrame
+    find("AutoKillToggle").Activated:Fire()
+    render()
+    Clock = Clock + 0.4
+    render()
+    assert(tool.activations == 0)
+    assert(find("AutoKillToggle").Text == "Auto Kill (test): OFF")
+    assert(find("AutoKillStatus").Text == "Teleport did not hold; stopped")
+    assert(environment.workspace.CurrentCamera.CFrame == cameraFrame)
+    model.PivotTo = oldPivot
+    model.Gun = nil
+    unload()
+end)
+check("ESP bounds ignore giant weapons and non-body effects", function()
+    fresh()
+    remotePlayer.Character = character(20)
+    local model = remotePlayer.Character
+    model.GetBoundingBox = function() error("Full model bounds must not be used") end
+    local originalChildren = model.GetChildren
+    local effect = {
+        Name = "WeaponEffect", Size = vector(1000, 1000, 1000),
+        CFrame = frame(1000, 1000, 20), IsA = function() return true end,
+    }
+    tick()
+    local firstLine = Drawings[#Drawings - 12]
+    local beforeFrom, beforeTo = firstLine.From, firstLine.To
+    function model:GetChildren()
+        local children = originalChildren(self)
+        table.insert(children, effect)
+        return children
+    end
+    tick()
+    assert(firstLine.From.X == beforeFrom.X and firstLine.From.Y == beforeFrom.Y)
+    assert(firstLine.To.X == beforeTo.X and firstLine.To.Y == beforeTo.Y)
+    assert(math.abs(firstLine.To.X - firstLine.From.X) <= 2.01)
+    unload()
+end)
+
+local aimCalls = 0
+local baselinePosition = vector(900, 0, 900)
+local baselineDirection = vector(1, 0, 0)
+local function originalAim(action)
+    aimCalls = aimCalls + 1
+    if action == "Aim" then return baselineDirection end
+    if action == "MOUSEPOS" then return baselinePosition end
+    return nil, "original", 3
+end
+local function originalPosition(action)
+    if action == "MOUSEPOS" then return baselinePosition end
+    return "untouched"
+end
+local aimRemote = { OnClientInvoke = originalAim }
+local positionRemote = { OnClientInvoke = originalPosition }
+function aimRemote:IsA(kind) return kind == "RemoteFunction" end
+positionRemote.IsA = aimRemote.IsA
+local remoteFolder = { RemoteFunction = aimRemote }
+local mainRemotes = { InvokeServer = positionRemote }
+function remoteFolder:FindFirstChild(name) return self[name] end
+mainRemotes.FindFirstChild = remoteFolder.FindFirstChild
+replicatedStorage.RemoteFunction = remoteFolder
+replicatedStorage.MainRemotes = mainRemotes
+environment.getcallbackvalue = function(remote, member)
+    assert(member == "OnClientInvoke")
+    return remote.OnClientInvoke
+end
+
+check("camera aimlock and confirmed Framework callbacks align the same target", function()
+    localPlayer.Character = character(20)
+    remotePlayer.Character = character(20)
+    fresh()
+    tool = makeTool()
+    enterTarget("Remote")
+    local cameraFrame = environment.workspace.CurrentCamera.CFrame
+    find("AutoKillToggle").Activated:Fire()
+    render()
+    assert(aimRemote.OnClientInvoke == originalAim and tool.activations == 0)
+    Clock = Clock + 0.4
+    render(); render()
+    assert(tool.activations == 1)
+    assert(environment.workspace.CurrentCamera.CFrame ~= cameraFrame)
+    assertAutoCrosshairAligned()
+    assert(aimRemote.OnClientInvoke ~= originalAim)
+end)
+check("Aim returns a direction to the selected target and preserves handler work", function()
+    local count = aimCalls
+    local origin = vector(0, 0, 26)
+    local result = aimRemote.OnClientInvoke("Aim", origin)
+    local expected = (remotePlayer.Character.Head.Position - origin).Unit
+    assert(math.abs(result.X - expected.X) < 0.0001)
+    assert(math.abs(result.Y - expected.Y) < 0.0001)
+    assert(math.abs(result.Z - expected.Z) < 0.0001)
+    assert(aimCalls == count + 1)
+end)
+check("both confirmed MOUSEPOS callbacks return the target world position", function()
+    assert(aimRemote.OnClientInvoke("MOUSEPOS") == remotePlayer.Character.Head.Position)
+    assert(positionRemote.OnClientInvoke("MOUSEPOS") == remotePlayer.Character.Head.Position)
+end)
+check("unrelated callback actions retain all original results", function()
+    local a, b, c = aimRemote.OnClientInvoke("Other")
+    assert(a == nil and b == "original" and c == 3)
+    assert(positionRemote.OnClientInvoke("MOUSETARGET") == "untouched")
+end)
+check("invalid or coincident Aim origin retains the original result", function()
+    assert(aimRemote.OnClientInvoke("Aim", "bad") == baselineDirection)
+    assert(aimRemote.OnClientInvoke("Aim", remotePlayer.Character.Head.Position) == baselineDirection)
+end)
+check("target death and unexpected separation cancel aim substitution", function()
+    remotePlayer.Character.Humanoid.Health = 0
+    assert(aimRemote.OnClientInvoke("MOUSEPOS") == baselinePosition)
+    remotePlayer.Character.Humanoid.Health = 100
+    local root = localPlayer.Character.HumanoidRootPart
+    local previous = root.Position
+    root.Position = vector(500, 0, 500)
+    assert(aimRemote.OnClientInvoke("MOUSEPOS") == baselinePosition)
+    root.Position = previous
+end)
+check("disabling auto kill immediately delegates normal aiming", function()
+    find("AutoKillToggle").Activated:Fire()
+    assert(aimRemote.OnClientInvoke("MOUSEPOS") == baselinePosition)
+    assert(positionRemote.OnClientInvoke("MOUSEPOS") == baselinePosition)
+end)
+check("unload restores original Framework callbacks", function()
+    unload()
+    assert(aimRemote.OnClientInvoke == originalAim)
+    assert(positionRemote.OnClientInvoke == originalPosition)
+end)
+check("a missing callback reader preserves handlers and uses camera aimlock", function()
+    environment.getcallbackvalue = false
+    fresh()
+    tool = makeTool()
+    enterTarget("Remote")
+    find("AutoKillToggle").Activated:Fire()
+    render()
+    Clock = Clock + 0.4
+    render(); render()
+    assert(aimRemote.OnClientInvoke == originalAim and tool.activations == 1)
+    unload()
+    localPlayer.Character.Gun = nil
+end)
+
+local reloadRemote = { requests = {} }
+function reloadRemote:IsA(kind) return kind == "RemoteEvent" end
+function reloadRemote:FireServer(action, gun)
+    assert(action == "Reload")
+    table.insert(self.requests, { gun = gun, time = Clock })
+end
+mainRemotes.MainRemoteEvent = reloadRemote
+local function setupWeapons()
+    unload()
+    localPlayer.Character = character(20)
+    remotePlayer.Character = character(20)
+    backpack.tools = {}
+    fresh()
+    -- Isolate ordinary weapon checks; retreat integration has separate coverage.
+    find("ReloadVoidToggle").Activated:Fire()
+    find("CombatMoveToggle").Activated:Fire()
+    find("FireIntervalInput").Text="50"
+    find("FireIntervalInput").FocusLost:Fire()
+    environment.getcallbackvalue = readCallback
+    Clock = Clock + 5
+    enterTarget("Remote")
+    find("AutoKillToggle").Activated:Fire()
+    reloadRemote.requests = {}
+end
+local function storeTool(ammo)
+    local gun = makeTool()
+    gun.Ammo.Value = ammo
+    gun.Parent = backpack
+    localPlayer.Character.Gun = nil
+    table.insert(backpack.tools, gun)
+    return gun
+end
+check("auto equip selects a loaded backpack gun and skips non-guns", function()
+    setupWeapons()
+    local empty = storeTool(0)
+    local loaded = storeTool(6)
+    table.insert(backpack.tools, 1, {
+        Name = "[Knife]", IsA = function(_, kind) return kind == "Tool" end,
+        FindFirstChild = function() return nil end,
+    })
+    render()
+    assert(localPlayer.Character.Gun == loaded and loaded.Parent == localPlayer.Character)
+    assert(loaded.activations == 0 and empty.Parent == backpack)
+    assert(localPlayer.Character.Humanoid.equipCalls == 1)
+    render()
+    assert(localPlayer.Character.Humanoid.equipCalls == 1)
+end)
+check("already equipped guns remain selected", function()
+    setupWeapons()
+    local stored = storeTool(6)
+    local equipped = makeTool()
+    render()
+    assert(localPlayer.Character.Gun == equipped and stored.Parent == backpack)
+    assert(not localPlayer.Character.Humanoid.equipCalls)
+end)
+check("empty equipped guns request the verified Reload action without firing", function()
+    setupWeapons()
+    tool = makeTool()
+    tool.Ammo.Value = 0
+    render()
+    assert(#reloadRemote.requests == 1 and reloadRemote.requests[1].gun == tool)
+    assert(tool.activations == 0)
+    for _ = 1, 5 do render() end
+    assert(#reloadRemote.requests == 1)
+    Clock = Clock + 2.9
+    render()
+    assert(#reloadRemote.requests == 1)
+    Clock = Clock + 0.2
+    render()
+    assert(#reloadRemote.requests == 2)
+end)
+check("server reload state prevents duplicate requests and firing", function()
+    local state = { Reload = { Value = true } }
+    function state:FindFirstChild(name) return self[name] end
+    localPlayer.Character.BodyEffects = state
+    Clock = Clock + 5
+    render()
+    assert(#reloadRemote.requests == 2 and tool.activations == 0)
+    tool.Ammo.Value = 6
+    render()
+    assert(tool.activations == 0 and find("AutoKillStatus").Text == "Reload in progress")
+    state.Reload.Value = false
+    render()
+    Clock = Clock + 0.4
+    environment.workspace.CurrentCamera.CFrame.AimedAt = remotePlayer.Character.Head.Position
+    render(); render()
+    assert(tool.activations == 1)
+    localPlayer.Character.BodyEffects = nil
+end)
+check("a refill resets retry timing for the next empty magazine", function()
+    tool.Ammo.Value = 0
+    render()
+    assert(#reloadRemote.requests == 3)
+    assert(not tool.held)
+end)
+check("an empty inventory gun is equipped before reload is requested", function()
+    setupWeapons()
+    tool = storeTool(0)
+    render()
+    assert(localPlayer.Character.Gun == tool and #reloadRemote.requests == 0)
+    render()
+    assert(#reloadRemote.requests == 1 and reloadRemote.requests[1].gun == tool)
+end)
+check("missing reload remote reports unavailable and never fires empty", function()
+    setupWeapons()
+    tool = makeTool()
+    tool.Ammo.Value = 0
+    mainRemotes.MainRemoteEvent = nil
+    render()
+    assert(tool.activations == 0 and find("AutoKillStatus").Text == "Reload remote unavailable")
+    mainRemotes.MainRemoteEvent = reloadRemote
+end)
+check("known guns wait for valid replicated ammo values", function()
+    setupWeapons()
+    tool = makeTool()
+    tool.Name = "[Revolver]"
+    tool.Ammo = nil
+    render()
+    assert(tool.activations == 0 and find("AutoKillStatus").Text == "Waiting for gun ammo state")
+    assert(#reloadRemote.requests == 0)
+end)
+check("disabling auto kill stops further equip and reload attempts", function()
+    setupWeapons()
+    tool = makeTool()
+    tool.Ammo.Value = 0
+    render()
+    assert(#reloadRemote.requests == 1)
+    find("AutoReloadToggle").Activated:Fire()
+    find("AutoKillToggle").Activated:Fire()
+    Clock = Clock + 10
+    render()
+    assert(#reloadRemote.requests == 1)
+    unload()
+    Clock = Clock + 10
+    render()
+    assert(#reloadRemote.requests == 1)
+    localPlayer.Character.Gun = nil
+    backpack.tools = {}
+end)
+
+local prefixPlayer = { Name = "lvuqegyr4", Character = character(100) }
+local otherPrefixPlayer = { Name = "lvother", Character = character(200) }
+local exactPrefixPlayer = { Name = "lv", Character = character(300) }
+check("unique case-insensitive username prefixes select the intended player", function()
+    setupWeapons()
+    tool = makeTool()
+    players.PlayerAdded:Fire(prefixPlayer)
+    enterTarget("  LV  ")
+    render()
+    assert(localPlayer.Character.HumanoidRootPart.Position.Z == 106)
+    assert(find("AutoKillStatus").Text:find("lvuqegyr4", 1, true))
+    assert(saved().Settings.AutoKillTarget == "LV")
+end)
+check("a new prefix match does not steal an acquired target lock", function()
+    players.PlayerAdded:Fire(otherPrefixPlayer)
+    render()
+    assert(environment.shared.DersHood.GetDiagnostics().LockedTarget == "lvuqegyr4")
+    assert(environment.shared.DersHood.GetDiagnostics().ResolvedTarget == "lvuqegyr4")
+end)
+check("ambiguous prefixes pause movement and firing before acquiring a lock", function()
+    enterTarget("lv")
+    local position = localPlayer.Character.HumanoidRootPart.CFrame
+    local shots = tool.activations
+    Clock = Clock + 2
+    render(); render()
+    assert(find("AutoKillStatus").Text == "Name matches 2 players; type more")
+    assert(localPlayer.Character.HumanoidRootPart.CFrame == position)
+    assert(tool.activations == shots and not tool.held)
+end)
+check("an exact username wins over other prefix matches", function()
+    players.PlayerAdded:Fire(exactPrefixPlayer)
+    render()
+    assert(localPlayer.Character.HumanoidRootPart.Position.Z == 306)
+    assert(find("AutoKillStatus").Text == "Approached lv; aligning")
+end)
+check("typing more characters resolves an ambiguous prefix", function()
+    enterTarget("lvu")
+    render()
+    assert(localPlayer.Character.HumanoidRootPart.Position.Z == 106)
+end)
+check("no match and an empty prefix never pick arbitrary players", function()
+    for _, query in ipairs({ "missing", "" }) do
+        enterTarget(query)
+        local position = localPlayer.Character.HumanoidRootPart.CFrame
+        local shots = tool.activations
+        render()
+        assert(find("AutoKillStatus").Text == "Target unavailable")
+        assert(localPlayer.Character.HumanoidRootPart.CFrame == position and tool.activations == shots)
+    end
+end)
+check("prefixes do not match username middles or display names", function()
+    prefixPlayer.DisplayName = "Friendly"
+    for _, query in ipairs({ "qeg", "Friendly", "Local" }) do
+        enterTarget(query)
+        render()
+        assert(find("AutoKillStatus").Text == "Target unavailable")
+    end
+end)
+check("prefix matching updates when competing players leave", function()
+    enterTarget("lv")
+    players.PlayerRemoving:Fire(exactPrefixPlayer)
+    render()
+    assert(find("AutoKillStatus").Text == "Name matches 2 players; type more")
+    players.PlayerRemoving:Fire(otherPrefixPlayer)
+    Clock = Clock + 2
+    render()
+    assert(find("AutoKillStatus").Text:find("lvuqegyr4", 1, true))
+    players.PlayerRemoving:Fire(prefixPlayer)
+    render()
+    assert(find("AutoKillStatus").Text == "Locked target left the server")
+    unload()
+    localPlayer.Character.Gun = nil
+end)
+
+environment.hookmetamethod = function() error("Native index interception must never be used") end
+environment.hookfunction = function() error("Function interception must never be used") end
+environment.newcclosure = function() error("Native interception wrapper must never be used") end
+check("callback aiming operates without installing a mouse hook", function()
+    setupWeapons()
+    tool = makeTool()
+    local cameraFrame = environment.workspace.CurrentCamera.CFrame
+    render()
+    Clock = Clock + 0.2
+    render(); render()
+    assert(tool.activations == 1)
+    assert(environment.workspace.CurrentCamera.CFrame ~= cameraFrame)
+    assertAutoCrosshairAligned()
+    assert(find("AutoKillStatus").Text:find("callback aim", 1, true))
+end)
+check("missing callback access permits firing only after camera aimlock aligns", function()
+    setupWeapons()
+    environment.getcallbackvalue = false
+    tool = makeTool()
+    render()
+    Clock = Clock + 0.2
+    environment.workspace.CurrentCamera.CFrame.AimedAt = remotePlayer.Character.Head.Position
+    render(); render()
+    assert(tool.activations == 1)
+    assert(find("AutoKillStatus").Text == "Firing at Remote (camera aimlock)")
+    unload()
+    localPlayer.Character.Gun = nil
+    environment.getcallbackvalue = readCallback
+end)
+local function pressT() inputService.InputBegan:Fire({ KeyCode = "T" }, false) end
+check("T moves the character away and keeps a local avatar with the original view", function()
+    localPlayer.Character = character(20)
+    localPlayer.Character.Archivable = false
+    fresh()
+    local originalCamera = environment.workspace.CurrentCamera.CFrame
+    pressT()
+    local model = localPlayer.Character
+    assert(model.HumanoidRootPart.Position.X == 10000 and model.HumanoidRootPart.Position.Z == 10020)
+    assert(model.Archivable == false)
+    assert(model.lastClone.Parent == environment.workspace)
+    assert(model.lastClone.children[1].destroyed and model.lastClone.children[2].destroyed)
+    assert(model.lastClone.children[3].Anchored and model.lastClone.children[3].CanCollide == false)
+    assert(environment.workspace.CurrentCamera.CFrame == originalCamera)
+    assert(environment.workspace.CurrentCamera.CameraType == "Custom")
+    assert(environment.workspace.CurrentCamera.CameraSubject == model.lastClone.Humanoid)
+    assert(find("VoidToggle").Text == "Void (T): ON")
+    render()
+    assert(environment.workspace.CurrentCamera.CFrame == originalCamera)
+end)
+check("T again returns the real character and cleans up the local proxy", function()
+    local proxy = localPlayer.Character.lastClone
+    pressT()
+    assert(localPlayer.Character.HumanoidRootPart.Position.X == 0)
+    assert(localPlayer.Character.HumanoidRootPart.Position.Z == 20)
+    assert(proxy.destroyed)
+    assert(environment.workspace.CurrentCamera.CameraType == "Custom")
+    assert(find("VoidToggle").Text == "Void (T): OFF")
+end)
+check("T is ignored while typing", function()
+    inputService.focusedTextBox = {}
+    pressT()
+    assert(find("VoidToggle").Text == "Void (T): OFF")
+    inputService.focusedTextBox = nil
+end)
+check("void disables flight while retaining the requested Auto Kill state", function()
+    find("FlyToggle").Activated:Fire()
+    find("AutoKillToggle").Activated:Fire()
+    pressT()
+    assert(find("FlyToggle").Text == "Fly (F): OFF")
+    assert(find("AutoKillToggle").Text == "Auto Kill (test): ON")
+    pressT()
+    find("AutoKillToggle").Activated:Fire()
+end)
+check("character removal cancels void without moving the departing character back", function()
+    pressT()
+    local model = localPlayer.Character
+    local position = model.HumanoidRootPart.Position
+    localPlayer.CharacterRemoving:Fire(model)
+    assert(find("VoidToggle").Text == "Void (T): OFF")
+    assert(model.HumanoidRootPart.Position == position and model.lastClone.destroyed)
+    localPlayer.Character = character(20)
+end)
+check("unload while voided restores position and removes the proxy", function()
+    pressT()
+    local proxy = localPlayer.Character.lastClone
+    unload()
+    assert(proxy.destroyed and localPlayer.Character.HumanoidRootPart.Position.Z == 20)
+    assert(environment.workspace.CurrentCamera.CameraType == "Custom")
+end)
+check("clone failures restore Archivable and leave void off", function()
+    fresh()
+    local model = localPlayer.Character
+    model.Archivable = false
+    local clone = model.Clone
+    model.Clone = function() error("Test clone failure") end
+    pressT()
+    assert(model.Archivable == false and find("VoidToggle").Text == "Void (T): OFF")
+    model.Clone = clone
+    unload()
+end)
+
+local function effects(values)
+    local result = {}
+    for name, value in pairs(values) do result[name] = { Value = value } end
+    function result:FindFirstChild(name) return self[name] end
+    return result
+end
+check("empty equipped gun switches to a loaded backup before reloading", function()
+    setupWeapons()
+    local loaded = storeTool(6)
+    local empty = makeTool()
+    empty.Ammo.Value = 0
+    render()
+    assert(localPlayer.Character.Gun == loaded)
+    assert(#reloadRemote.requests == 0 and loaded.activations == 0)
+end)
+check("active reload keeps the current gun even if a backup is available", function()
+    setupWeapons()
+    local loaded = storeTool(6)
+    local empty = makeTool()
+    empty.Ammo.Value = 0
+    localPlayer.Character.BodyEffects = effects({ Reload = true })
+    render()
+    assert(localPlayer.Character.Gun == empty and loaded.Parent == backpack)
+    assert(#reloadRemote.requests == 0)
+end)
+check("blocked local character states prevent movement and firing", function()
+    setupWeapons()
+    tool = makeTool()
+    for _, flag in ipairs({ "K.O", "Dead", "Cuff", "Attacking" }) do
+        localPlayer.Character.BodyEffects = effects({ [flag] = true })
+        local before = localPlayer.Character.HumanoidRootPart.CFrame
+        render()
+        assert(localPlayer.Character.HumanoidRootPart.CFrame == before and tool.activations == 0)
+        assert(find("AutoKillStatus").Text == "Your character is blocked from combat")
+    end
+    localPlayer.Character.BodyEffects = nil
+end)
+check("knocked and dead target flags prevent approach and shooting", function()
+    for _, flag in ipairs({ "K.O", "Dead" }) do
+        if find("AutoKillToggle").Text == "Auto Kill (test): OFF" then find("AutoKillToggle").Activated:Fire() end
+        remotePlayer.Character.BodyEffects = effects({ [flag] = true })
+        local before = localPlayer.Character.HumanoidRootPart.CFrame
+        render()
+        assert(localPlayer.Character.HumanoidRootPart.CFrame == before and tool.activations == 0)
+        assert(find("AutoKillStatus").Text == "Target is knocked or dead")
+        assert(find("AutoKillToggle").Text == "Auto Kill (test): OFF")
+    end
+    remotePlayer.Character.BodyEffects = nil
+    find("AutoKillToggle").Activated:Fire()
+end)
+check("weapon firing state and BlockShot pause shooting", function()
+    localPlayer.Character.BodyEffects = effects({ GunFiring = true })
+    render()
+    assert(tool.activations == 0 and find("AutoKillStatus").Text == "Waiting for weapon cooldown")
+    localPlayer.Character.BodyEffects = nil
+    localPlayer.Character.BlockShot = {}
+    render()
+    assert(tool.activations == 0)
+    localPlayer.Character.BlockShot = nil
+end)
+check("line-of-sight check blocks walls but permits hits on the target", function()
+    render()
+    Clock = Clock + 0.2
+    RayHit = { Instance = { IsDescendantOf = function() return false end } }
+    render()
+    assert(tool.activations == 0 and find("AutoKillStatus").Text == "Shot blocked by geometry")
+    RayHit = { Instance = { IsDescendantOf = function(_, target) return target == remotePlayer.Character end } }
+    render(); render()
+    assert(tool.activations == 1)
+    RayHit = nil
+end)
+check("visibility ray uses the muzzle and excludes own character and Ignored", function()
+    local oldRaycast = environment.workspace.Raycast
+    local origins, params = {}, nil
+    environment.workspace.Ignored = {}
+    tool.Handle.Muzzle = { WorldPosition = vector(3, 4, 5), IsA = function(_, kind) return kind == "Attachment" end }
+    environment.workspace.Raycast = function(_, start, _, filter)
+        table.insert(origins,start)
+        params = filter
+        return nil
+    end
+    render()
+    assert(origins[1] == tool.Handle.Muzzle.WorldPosition)
+    assert((origins[2] - environment.workspace.CurrentCamera.CFrame.Position).Magnitude < 0.0001)
+    assert(params.FilterDescendantsInstances[1] == localPlayer.Character)
+    assert(params.FilterDescendantsInstances[2] == environment.workspace.Ignored)
+    assert(params.FilterType == "Exclude" and params.IgnoreWater)
+    environment.workspace.Raycast = oldRaycast
+    environment.workspace.Ignored = nil
+    tool.Handle.Muzzle = nil
+end)
+check("missing shot acknowledgements reduce repeated activation attempts", function()
+    setupWeapons()
+    tool = makeTool()
+    render()
+    Clock = Clock + 0.2
+    render()
+    render()
+    for _ = 1, 7 do Clock = Clock + 0.101; render() end
+    assert(tool.activations == 8)
+    Clock = Clock + 0.11
+    render()
+    assert(tool.activations == 8 and find("AutoKillStatus").Text == "Waiting for shot confirmation")
+    Clock = Clock + 0.5
+    render()
+    assert(tool.activations == 9)
+end)
+check("replicated ammo changes restore the normal attempt interval", function()
+    tool.Ammo.Value = 5
+    Clock = Clock + 0.101
+    render()
+    assert(tool.activations == 10)
+    Clock = Clock + 0.101
+    render()
+    assert(tool.activations == 11)
+    unload()
+    localPlayer.Character.Gun = nil
+    backpack.tools = {}
+end)
+
+check("void WASD moves the local avatar while the real character remains distant", function()
+    localPlayer.Character = character(20)
+    fresh()
+    pressT()
+    local model = localPlayer.Character
+    local parked = model.HumanoidRootPart.Position
+    local before = model.lastClone:GetPivot().Position
+    inputService.keys.W = true
+    render()
+    inputService.keys = {}
+    assert(model.lastClone:GetPivot().Position.Z < before.Z)
+    assert(model.HumanoidRootPart.Position == parked)
+    assert(environment.workspace.CurrentCamera.CameraSubject == model.lastClone.Humanoid)
+end)
+check("void camera rotations remain under normal camera control", function()
+    local view = frame(5, 6, 7)
+    environment.workspace.CurrentCamera.CFrame = view
+    inputService.MouseBehavior = "LockCenter"
+    render()
+    assert(environment.workspace.CurrentCamera.CFrame == view)
+    assert(inputService.MouseBehavior == "LockCenter")
+    inputService.MouseBehavior = "Default"
+end)
+check("typing pauses void movement and diagonal movement is normalized", function()
+    local proxy = localPlayer.Character.lastClone
+    inputService.focusedTextBox = {}
+    inputService.keys = { W = true, D = true }
+    local before = proxy:GetPivot().Position
+    render()
+    assert((proxy:GetPivot().Position - before).Magnitude < 0.0001)
+    inputService.focusedTextBox = nil
+    render()
+    assert(math.abs((proxy:GetPivot().Position - before).Magnitude - 16 / 60) < 0.0001)
+    inputService.keys = {}
+end)
+check("void jumping affects only the local copy", function()
+    local model = localPlayer.Character
+    local before = model.lastClone:GetPivot().Position
+    local parked = model.HumanoidRootPart.Position
+    inputService.keys.Space = true
+    render()
+    assert(model.lastClone:GetPivot().Position.Y > before.Y)
+    assert(model.HumanoidRootPart.Position == parked)
+    inputService.keys = {}
+end)
+check("leaving void returns to the local copy position and restores the real camera subject", function()
+    local model = localPlayer.Character
+    local location = model.lastClone:GetPivot().Position
+    pressT()
+    assert((model.HumanoidRootPart.Position - location).Magnitude < 0.0001)
+    assert(environment.workspace.CurrentCamera.CameraSubject == model.Humanoid)
+    unload()
+end)
+
+local recordedShots = {}
+check("activated weapon receives target direction through the real Framework callback shape", function()
+    setupWeapons()
+    tool = makeTool()
+    tool.Handle.Muzzle = {
+        WorldPosition = vector(1, 2, 26),
+        IsA = function(_, kind) return kind == "Attachment" end,
+    }
+    local activate = tool.Activate
+    function tool:Activate()
+        local origin = self.Handle.Muzzle.WorldPosition
+        table.insert(recordedShots, {
+            origin = origin,
+            direction = aimRemote.OnClientInvoke("Aim", origin, false),
+            position = positionRemote.OnClientInvoke("MOUSEPOS"),
+        })
+        activate(self)
+    end
+    render()
+    Clock = Clock + 0.2
+    render(); render()
+    assert(tool.activations == 1 and #recordedShots == 1)
+    local shot = recordedShots[1]
+    local expected = (remotePlayer.Character.Head.Position - shot.origin).Unit
+    assert((shot.direction - expected).Magnitude < 0.0001)
+    assert(shot.position == remotePlayer.Character.Head.Position)
+end)
+check("moving target updates camera aimlock and the next shot without moving the cursor", function()
+    local cameraFrame = environment.workspace.CurrentCamera.CFrame
+    local oldCursor = inputService.mouse
+    inputService.mouse = vector(600, 400)
+    remotePlayer.Character.Head.Position = vector(4, 3, 20)
+    Clock = Clock + 0.101
+    render()
+    assert(#recordedShots == 2)
+    local shot = recordedShots[2]
+    assert((shot.direction - (shot.position - shot.origin).Unit).Magnitude < 0.0001)
+    assert((shot.direction - recordedShots[1].direction).Magnitude > 0.01)
+    assert(shot.position == remotePlayer.Character.Head.Position)
+    assert(environment.workspace.CurrentCamera.CFrame ~= cameraFrame)
+    assertAutoCrosshairAligned()
+    assert(inputService.mouse.X == 600 and inputService.mouse.Y == 400)
+    inputService.mouse = oldCursor
+end)
+local replacementHandler
+check("Framework callback replacement is rebound and still aims each weapon activation", function()
+    replacementHandler = function(action)
+        if action == "Aim" then return vector(0, 1, 0) end
+        return "replacement"
+    end
+    aimRemote.OnClientInvoke = replacementHandler
+    Clock = Clock + 0.101
+    render()
+    assert(#recordedShots == 3)
+    local shot = recordedShots[3]
+    assert((shot.direction - (shot.position - shot.origin).Unit).Magnitude < 0.0001)
+    assert(aimRemote.OnClientInvoke("Other") == "replacement")
+end)
+check("unload restores the latest handler and prevents additional weapon activation", function()
+    unload()
+    assert(aimRemote.OnClientInvoke == replacementHandler)
+    Clock = Clock + 1
+    render()
+    assert(tool.activations == 3)
+    aimRemote.OnClientInvoke = originalAim
+    localPlayer.Character.Gun = nil
+end)
+
+check("diagnostics report state without equipping, firing, or requesting reload", function()
+    setupWeapons()
+    tool = storeTool(6)
+    local requests = #reloadRemote.requests
+    local controller = environment.shared.DersHood
+    local snapshot = controller.GetDiagnostics()
+    assert(snapshot.TargetQuery == "Remote" and snapshot.ResolvedTarget == "Remote")
+    assert(snapshot.Gun == tool.Name and snapshot.Ammo == 6 and not snapshot.Equipped)
+    assert(snapshot.ServerAcceptance == "unverified")
+    assert(snapshot.Counters.ShotAttempts == 0 and snapshot.Counters.EquipAttempts == 0)
+    assert(tool.Parent == backpack and tool.activations == 0 and #reloadRemote.requests == requests)
+    snapshot.Counters.ShotAttempts = 1000
+    assert(controller.GetDiagnostics().Counters.ShotAttempts == 0)
+end)
+check("diagnostics distinguish attempted shots from target aim replies", function()
+    render()
+    render()
+    Clock = Clock + 0.2
+    render(); render()
+    local controller = environment.shared.DersHood
+    local before = controller.GetDiagnostics()
+    assert(before.Equipped and before.ActiveAimCallbacks >= 1)
+    assert(before.Counters.EquipAttempts == 1 and before.Counters.ApproachAttempts == 1)
+    assert(before.Counters.ShotAttempts == tool.activations and tool.activations > 0)
+    aimRemote.OnClientInvoke("Aim", vector(0, 0, 26))
+    positionRemote.OnClientInvoke("MOUSEPOS")
+    local after = controller.GetDiagnostics()
+    assert(after.Counters.AimReplies == before.Counters.AimReplies + 1)
+    assert(after.Counters.PositionReplies == before.Counters.PositionReplies + 1)
+    assert(after.Counters.ShotAttempts == before.Counters.ShotAttempts)
+end)
+check("diagnostics report reload attempts and remain readable after unload", function()
+    tool.Ammo.Value = 0
+    render()
+    local controller = environment.shared.DersHood
+    local snapshot = controller.GetDiagnostics()
+    assert(snapshot.Ammo == 0 and snapshot.Counters.ReloadAttempts == 1)
+    assert(snapshot.Status:find("Reloading", 1, true))
+    unload()
+    assert(controller.GetDiagnostics().Unloaded)
+    assert(controller.GetDiagnostics().ActiveAimCallbacks == 0)
+    localPlayer.Character.Gun = nil
+    backpack.tools = {}
+end)
+
+local function pressKey(name, processed)
+    inputService.InputBegan:Fire({ KeyCode = name }, processed or false)
+end
+local function bindKey(action, key)
+    find(action .. "Keybind").Activated:Fire()
+    pressKey(key)
+end
+check("each feature has a selectable binding control", function()
+    localPlayer.Character = character(20)
+    fresh()
+    for _, name in ipairs({ "Enabled", "ShowName", "Aimlock", "Fly", "AutoKill", "Void", "ToggleUI", "Unload", "AimHold" }) do
+        assert(find(name .. "Keybind").Text ~= "")
+    end
+end)
+check("assigning a feature key does not activate it and replaces its old key", function()
+    bindKey("Enabled", "G")
+    assert(find("EnabledToggle").Text == "Player ESP: ON")
+    assert(saved().Keybinds.Enabled == "G")
+    pressKey("G")
+    assert(find("EnabledToggle").Text == "Player ESP: OFF")
+    pressKey("F1")
+    assert(find("EnabledToggle").Text == "Player ESP: OFF")
+end)
+check("fly rebind disables the old F key and keeps its UI synchronized", function()
+    bindKey("Fly", "H")
+    pressKey("F")
+    assert(find("FlyToggle").Text == "Fly (H): OFF")
+    pressKey("H")
+    assert(find("FlyToggle").Text == "Fly (H): ON")
+    pressKey("H")
+    assert(find("FlyToggle").Text == "Fly (H): OFF")
+end)
+check("void rebind replaces T and updates its label", function()
+    bindKey("Void", "V")
+    pressT()
+    assert(find("VoidToggle").Text == "Void (V): OFF")
+    pressKey("V")
+    assert(find("VoidToggle").Text == "Void (V): ON")
+    pressKey("V")
+    assert(find("VoidToggle").Text == "Void (V): OFF")
+end)
+check("aim enable and hold activation have independent bindings", function()
+    bindKey("AimHold", "J")
+    pressKey("F4")
+    assert(find("AimlockToggle").Text == "Aimlock: ON")
+    resetCamera()
+    pressRMB()
+    render()
+    assert(not environment.workspace.CurrentCamera.CFrame.AimedAt)
+    inputService.mouse = vector(100, 133)
+    pressKey("J")
+    render()
+    assert(environment.workspace.CurrentCamera.CFrame.AimedAt == remotePlayer.Character.Head.Position)
+    inputService.InputEnded:Fire({ KeyCode = "J" })
+    resetCamera(); render()
+    assert(not environment.workspace.CurrentCamera.CFrame.AimedAt)
+    assert(find("AimStatus").Text == "Hold J to aim | inactive")
+end)
+check("conflicting bindings require a different key without triggering actions", function()
+    find("AutoKillKeybind").Activated:Fire()
+    pressKey("H")
+    assert(find("AutoKillKeybind").Text == "In use")
+    assert(find("AutoKillToggle").Text == "Auto Kill (test): OFF")
+    pressKey("K")
+    assert(saved().Keybinds.AutoKill == "K")
+    pressKey("K")
+    assert(find("AutoKillToggle").Text == "Auto Kill (test): ON")
+    pressKey("K")
+end)
+check("Escape cancels and Backspace clears a binding", function()
+    find("AutoKillKeybind").Activated:Fire()
+    pressKey("Escape")
+    assert(find("AutoKillKeybind").Text == "K")
+    bindKey("ShowName", "Backspace")
+    assert(saved().Keybinds.ShowName == "None")
+    pressKey("F2")
+    assert(find("ShowNameToggle").Text == "Show Names: ON")
+end)
+check("feature bindings accept middle mouse", function()
+    find("ShowNameKeybind").Activated:Fire()
+    inputService.InputBegan:Fire(input("MouseButton3"), false)
+    assert(find("ShowNameKeybind").Text == "MMB")
+    inputService.InputBegan:Fire(input("MouseButton3"), false)
+    assert(find("ShowNameToggle").Text == "Show Names: OFF")
+end)
+check("typing and processed input do not activate bindings", function()
+    local before = find("EnabledToggle").Text
+    inputService.focusedTextBox = {}
+    pressKey("G")
+    assert(find("EnabledToggle").Text == before)
+    inputService.focusedTextBox = nil
+    pressKey("G", true)
+    assert(find("EnabledToggle").Text == before)
+    find("EnabledKeybind").Activated:Fire()
+    inputService.TextBoxFocused:Fire()
+    assert(find("EnabledKeybind").Text == "G")
+end)
+check("UI visibility binding works while the panel is hidden", function()
+    bindKey("ToggleUI", "U")
+    pressKey("U")
+    assert(not find("DersHoodControls").Visible)
+    pressKey("U")
+    assert(find("DersHoodControls").Visible)
+end)
+check("bindings persist across rerun and retain their controls", function()
+    unload()
+    run()
+    assert(find("FlyKeybind").Text == "H")
+    assert(find("VoidKeybind").Text == "V")
+    assert(find("AimHoldKeybind").Text == "J")
+    assert(find("ToggleUIKeybind").Text == "U")
+    assert(find("ShowNameKeybind").Text == "MMB")
+end)
+check("custom unload binding replaces End", function()
+    bindKey("Unload", "X")
+    pressKey("End")
+    assert(environment.shared.DersHood ~= nil)
+    pressKey("X")
+    assert(environment.shared.DersHood == nil and environment.shared.DersHoodFly == nil)
+end)
+check("duplicate or invalid saved bindings do not activate multiple features", function()
+    fresh({ Version = 1, Keybinds = { Enabled = "G", Fly = "G", Void = {}, AimHold = "Unknown" } })
+    assert(find("EnabledKeybind").Text == "G")
+    assert(find("FlyKeybind").Text == "None")
+    assert(find("VoidKeybind").Text == "T")
+    assert(find("AimHoldKeybind").Text == "RMB")
+    pressKey("G")
+    assert(find("EnabledToggle").Text == "Player ESP: OFF")
+    assert(find("FlyToggle").Text == "Fly (None): OFF")
+    unload()
+end)
+
+check("void rolls back when the initial relocation fails", function()
+    localPlayer.Character = character(20)
+    fresh()
+    local model = localPlayer.Character
+    local pivotTo = model.PivotTo
+    model.PivotTo = function() error("Relocation rejected") end
+    local ok = pcall(pressT)
+    model.PivotTo = pivotTo
+    assert(ok, "Void leaked its relocation exception")
+    assert(find("VoidToggle").Text == "Void (T): OFF")
+    assert(model.lastClone.destroyed)
+    assert(environment.workspace.CurrentCamera.CameraSubject ~= model.lastClone.Humanoid)
+    unload()
+end)
+check("void stops when its root disappears even without a camera", function()
+    localPlayer.Character = character(20)
+    fresh()
+    pressT()
+    local model = localPlayer.Character
+    model.HumanoidRootPart.Parent = nil
+    environment.workspace.CurrentCamera = nil
+    render()
+    assert(find("VoidToggle").Text == "Void (T): OFF")
+    assert(model.lastClone.destroyed)
+    resetCamera()
+    unload()
+end)
+check("void exits on a position correction without overriding the corrected position", function()
+    localPlayer.Character = character(20)
+    fresh()
+    pressT()
+    local model = localPlayer.Character
+    model:PivotTo(frame(3, 0, 20))
+    render()
+    assert(find("VoidToggle").Text == "Void (T): OFF")
+    assert(model.HumanoidRootPart.Position.X == 3 and model.lastClone.destroyed)
+    assert(environment.workspace.CurrentCamera.CameraSubject == model.Humanoid)
+    assert(environment.shared.DersHood.GetDiagnostics().VoidIssue == "Real character moved; void stopped")
+    unload()
+end)
+check("removing the local proxy restores the real camera and exits void", function()
+    localPlayer.Character = character(20)
+    fresh()
+    pressT()
+    local model = localPlayer.Character
+    model.lastClone.Parent = nil
+    render()
+    assert(find("VoidToggle").Text == "Void (T): OFF")
+    assert(model.HumanoidRootPart.Position.Z == 20)
+    assert(environment.workspace.CurrentCamera.CameraSubject == model.Humanoid)
+    unload()
+end)
+
+check("void movement pauses outside the window and resumes on focus", function()
+    localPlayer.Character = character(20)
+    fresh()
+    pressT()
+    local proxy = localPlayer.Character.lastClone
+    local before = proxy:GetPivot().Position
+    inputService.keys.W = true
+    inputService.WindowFocusReleased:Fire()
+    render()
+    assert((proxy:GetPivot().Position - before).Magnitude == 0)
+    inputService.WindowFocused:Fire()
+    render()
+    assert(proxy:GetPivot().Position.Z < before.Z)
+    inputService.keys = {}
+    unload()
+end)
+check("void refuses a clone missing its camera Humanoid", function()
+    localPlayer.Character = character(20)
+    fresh()
+    local model = localPlayer.Character
+    local clone = model.Clone
+    model.Clone = function(self)
+        local proxy = clone(self)
+        proxy.Humanoid = nil
+        return proxy
+    end
+    pressT()
+    assert(find("VoidToggle").Text == "Void (T): OFF" and model.lastClone.destroyed)
+    assert(model.HumanoidRootPart.Position.Z == 20)
+    model.Clone = clone
+    unload()
+end)
+check("void cleanup completes even if returning the character fails", function()
+    localPlayer.Character = character(20)
+    fresh()
+    pressT()
+    local model = localPlayer.Character
+    local pivotTo = model.PivotTo
+    model.PivotTo = function() error("Return rejected") end
+    local hover = find("DersHoodVoidHover")
+    assert(pcall(pressT))
+    assert(find("VoidToggle").Text == "Void (T): OFF" and model.lastClone.destroyed)
+    assert(environment.workspace.CurrentCamera.CameraSubject == model.Humanoid)
+    assert(hover.destroyed)
+    model.PivotTo = pivotTo
+    unload()
+end)
+
+check("void still validates its resources during keybind capture", function()
+    localPlayer.Character = character(20)
+    fresh()
+    pressT()
+    find("VoidKeybind").Activated:Fire()
+    localPlayer.Character.HumanoidRootPart.Parent = nil
+    render()
+    assert(find("VoidToggle").Text == "Void (T): OFF")
+    assert(localPlayer.Character.lastClone.destroyed)
+    pressKey("Escape")
+    unload()
+end)
+check("losing the void hover restores the local avatar position and camera", function()
+    localPlayer.Character = character(20)
+    fresh()
+    pressT()
+    find("DersHoodVoidHover").Parent = nil
+    render()
+    assert(find("VoidToggle").Text == "Void (T): OFF")
+    assert(localPlayer.Character.HumanoidRootPart.Position.Z == 20)
+    assert(environment.workspace.CurrentCamera.CameraSubject == localPlayer.Character.Humanoid)
+    assert(environment.shared.DersHood.GetDiagnostics().VoidIssue == "Void hover unavailable")
+    unload()
+end)
+
+check("delayed weapon callbacks retain the selected head during cooldown", function()
+    setupWeapons()
+    tool = makeTool()
+    render()
+    Clock = Clock + 0.2
+    render(); render()
+    localPlayer.Character.BodyEffects = effects({ GunFiring = true })
+    render()
+    local origin = vector(1, 2, 26)
+    local expected = (remotePlayer.Character.Head.Position - origin).Unit
+    assert((aimRemote.OnClientInvoke("Aim", origin, false) - expected).Magnitude < 0.0001)
+    assert(positionRemote.OnClientInvoke("MOUSEPOS") == remotePlayer.Character.Head.Position)
+    localPlayer.Character.BodyEffects = nil
+    unload()
+end)
+check("void combat keeps the local camera while the real character approaches and aims", function()
+    setupWeapons()
+    tool = makeTool()
+    pressT()
+    local model = localPlayer.Character
+    local proxy = model.lastClone
+    assert(find("AutoKillToggle").Text == "Auto Kill (test): ON")
+    render()
+    assert((model.HumanoidRootPart.Position - remotePlayer.Character.HumanoidRootPart.Position).Magnitude <= 12)
+    Clock = Clock + 0.2
+    render(); render()
+    assert(tool.activations == 1 and find("VoidToggle").Text == "Void (T): COMBAT")
+    assert(environment.workspace.CurrentCamera.CameraSubject == proxy.Humanoid and not proxy.destroyed)
+    local origin = model.HumanoidRootPart.Position
+    local expected = (remotePlayer.Character.Head.Position - origin).Unit
+    assert((aimRemote.OnClientInvoke("Aim", origin, false) - expected).Magnitude < 0.0001)
+    remotePlayer.Character.BodyEffects = effects({ ["K.O"] = true })
+    render()
+    assert(find("AutoKillToggle").Text == "Auto Kill (test): OFF")
+    assert(find("VoidToggle").Text == "Void (T): ON")
+    assert(model.HumanoidRootPart.Position.X == 10000 and not proxy.destroyed)
+    assert(environment.shared.DersHood.GetDiagnostics().VoidPhase == "parked")
+    unload()
+end)
+
+check("Auto Kill can start inside void and manual stop parks without destroying its avatar", function()
+    setupWeapons()
+    tool = makeTool()
+    find("AutoKillToggle").Activated:Fire()
+    pressT()
+    local proxy = localPlayer.Character.lastClone
+    find("AutoKillToggle").Activated:Fire()
+    assert(not proxy.destroyed and find("VoidToggle").Text == "Void (T): ON")
+    render()
+    Clock = Clock + 0.2
+    render(); render()
+    assert(tool.activations == 1 and find("VoidToggle").Text == "Void (T): COMBAT")
+    find("AutoKillToggle").Activated:Fire()
+    render()
+    assert(localPlayer.Character.HumanoidRootPart.Position.X == 10000)
+    assert(not proxy.destroyed and environment.workspace.CurrentCamera.CameraSubject == proxy.Humanoid)
+    assert(aimRemote.OnClientInvoke("MOUSEPOS") == baselinePosition)
+    unload()
+end)
+check("a rejected void combat approach stops both features without undoing the correction", function()
+    setupWeapons()
+    tool = makeTool()
+    pressT()
+    render()
+    localPlayer.Character:PivotTo(frame(0, 0, 50))
+    Clock = Clock + 0.2
+    render()
+    assert(tool.activations == 0 and localPlayer.Character.HumanoidRootPart.Position.Z == 50)
+    assert(find("AutoKillToggle").Text == "Auto Kill (test): OFF")
+    assert(find("VoidToggle").Text == "Void (T): OFF")
+    assert(environment.workspace.CurrentCamera.CameraSubject == localPlayer.Character.Humanoid)
+    unload()
+end)
+check("a downed target stays stopped after standing up until Auto Kill is enabled again", function()
+    setupWeapons()
+    tool = makeTool()
+    render()
+    Clock = Clock + 0.2
+    render(); render()
+    local before = tool.activations
+    remotePlayer.Character.BodyEffects = effects({ ["K.O"] = true })
+    render()
+    assert(find("AutoKillToggle").Text == "Auto Kill (test): OFF")
+    assert(aimRemote.OnClientInvoke("MOUSEPOS") == baselinePosition)
+    remotePlayer.Character.BodyEffects = nil
+    Clock = Clock + 2
+    render(); render()
+    assert(tool.activations == before)
+    unload()
+end)
+
+check("camera aimlock fires a crosshair-only weapon without executor callbacks", function()
+    setupWeapons()
+    tool = makeTool()
+    environment.getcallbackvalue = nil
+    local activate = tool.Activate
+    local aimedAtShot = false
+    function tool:Activate()
+        assertAutoCrosshairAligned()
+        aimedAtShot = true
+        activate(self)
+    end
+    render()
+    Clock = Clock + 0.2
+    render(); render()
+    assert(tool.activations == 1 and aimedAtShot, "Crosshair weapon did not aim at its target before firing")
+    unload()
+    environment.getcallbackvalue = readCallback
+end)
+
+check("off-center camera aiming aligns the real perspective ray before each shot", function()
+    local function cross(a, b)
+        return vector(a.Y*b.Z-a.Z*b.Y, a.Z*b.X-a.X*b.Z, a.X*b.Y-a.Y*b.X)
+    end
+    local function dot(a, b) return a.X*b.X+a.Y*b.Y+a.Z*b.Z end
+    local Matrix = {}
+    Matrix.__index = Matrix
+    local function matrix(position, right, up, back)
+        return setmetatable({ Position=position, right=right, up=up, back=back }, Matrix)
+    end
+    function Matrix:VectorToWorldSpace(v) return self.right*v.X+self.up*v.Y+self.back*v.Z end
+    function Matrix:VectorToObjectSpace(v) return vector(dot(self.right,v),dot(self.up,v),dot(self.back,v)) end
+    function Matrix:PointToObjectSpace(v) return self:VectorToObjectSpace(v-self.Position) end
+    function Matrix:Inverse()
+        return matrix(self:VectorToObjectSpace(self.Position)*-1,
+            vector(self.right.X,self.up.X,self.back.X), vector(self.right.Y,self.up.Y,self.back.Y),
+            vector(self.right.Z,self.up.Z,self.back.Z))
+    end
+    Matrix.__mul = function(a,b)
+        return matrix(a.Position+a:VectorToWorldSpace(b.Position), a:VectorToWorldSpace(b.right),
+            a:VectorToWorldSpace(b.up),a:VectorToWorldSpace(b.back))
+    end
+    local originalLookAt = environment.CFrame.lookAt
+    local originalFromMatrix = environment.CFrame.fromMatrix
+    local function lookAt(origin, target)
+        local forward = (target-origin).Unit
+        local right = cross(forward,vector(0,1,0)).Unit
+        return matrix(origin,right,cross(right,forward),forward*-1)
+    end
+    setupWeapons()
+    tool = makeTool()
+    environment.CFrame.lookAt = lookAt
+    environment.CFrame.fromMatrix = matrix
+    local cam = environment.workspace.CurrentCamera
+    cam.CFrame = lookAt(vector(0,5,32),vector(0,5,12))
+    local focal = 380
+    cam.ViewportPointToRay = function(self,x,y)
+        return { Direction=self.CFrame:VectorToWorldSpace(vector((x-400)/focal,-(y-300)/focal,-1).Unit) }
+    end
+    cam.WorldToViewportPoint = function(self, point)
+        local localPoint = self.CFrame:PointToObjectSpace(point)
+        local depth = -localPoint.Z
+        return vector(400+localPoint.X*focal/depth,300-localPoint.Y*focal/depth,depth), depth>0
+    end
+    local oldCursor = inputService.mouse
+    inputService.mouse = vector(650,410)
+    local activate = tool.Activate
+    function tool:Activate()
+        local point, visible = cam:WorldToViewportPoint(remotePlayer.Character.Head.Position)
+        local pointer = inputService.mouse-vector(0,36)
+        assert(visible and (vector(point.X,point.Y)-pointer).Magnitude < 0.001)
+        assert(math.abs(cam.CFrame.right.Y) < 0.000001 and cam.CFrame.up.Y > 0,
+            "Off-center aiming rolled the camera horizon")
+        activate(self)
+    end
+    render()
+    Clock=Clock+0.2
+    render(); render()
+    assert(tool.activations == 1)
+    inputService.mouse = vector(230,180)
+    remotePlayer.Character.Head.Position = vector(2,4,20)
+    Clock=Clock+0.2
+    render()
+    assert(tool.activations == 2)
+    local angle = 0.22
+    cam.CFrame = matrix(vector(0,5,32),vector(math.cos(angle),math.sin(angle),0),
+        vector(-math.sin(angle),math.cos(angle),0),vector(0,0,1))
+    for index, cursor in ipairs({ vector(160,150),vector(640,150),vector(160,510),vector(640,510) }) do
+        inputService.mouse = cursor
+        remotePlayer.Character.Head.Position = vector(index-2,2+index,20)
+        local previousShots = tool.activations
+        Clock=Clock+0.051
+        render()
+        assert(tool.activations == previousShots+1)
+    end
+    local project = cam.WorldToViewportPoint
+    cam.WorldToViewportPoint = function(self, point)
+        local screen, visible = project(self, point)
+        return screen+vector(3,0,0), visible
+    end
+    local beforeError = tool.activations
+    Clock=Clock+0.051
+    render()
+    assert(tool.activations == beforeError, "Three-pixel aiming error must pause firing")
+    cam.WorldToViewportPoint = project
+    local before = tool.activations
+    inputService.mouse = vector(900,700)
+    Clock=Clock+0.2
+    render()
+    assert(tool.activations == before and find("AutoKillStatus").Text == "Aligning crosshair with Remote")
+    inputService.mouse = vector(650,336)
+    remotePlayer.Character.Head.Position = vector(0,1000,31.99)
+    local levelFrame = cam.CFrame
+    Clock=Clock+0.051
+    render()
+    assert(tool.activations == before and cam.CFrame == levelFrame,
+        "An unreachable upright aim must pause instead of flipping the view")
+    inputService.mouse = oldCursor
+    unload()
+    environment.CFrame.lookAt = originalLookAt
+    environment.CFrame.fromMatrix = originalFromMatrix
+    resetCamera()
+end)
+
+check("acknowledged shots can retry after 50 ms without an early extra shot", function()
+    setupWeapons()
+    tool = makeTool()
+    local activate = tool.Activate
+    function tool:Activate()
+        activate(self)
+        self.Ammo.Value = self.Ammo.Value - 1
+    end
+    render()
+    Clock = Clock + 0.2
+    render(); render()
+    assert(tool.activations == 1)
+    Clock = Clock + 0.049
+    render()
+    assert(tool.activations == 1)
+    Clock = Clock + 0.002
+    render()
+    assert(tool.activations == 2)
+    unload()
+end)
+
+check("a moving target is not mistaken for a rejected approach", function()
+    setupWeapons()
+    tool = makeTool()
+    render()
+    remotePlayer.Character.HumanoidRootPart.Position = vector(0,0,50)
+    remotePlayer.Character.HumanoidRootPart.CFrame = frame(0,0,50)
+    remotePlayer.Character.Head.Position = vector(0,3,50)
+    Clock=Clock+0.2
+    render()
+    assert(find("AutoKillToggle").Text == "Auto Kill (test): ON")
+    assert(find("AutoKillStatus").Text == "Waiting to approach target" and tool.activations == 0)
+    Clock=Clock+1
+    render()
+    assert(localPlayer.Character.HumanoidRootPart.Position.Z == 56)
+    Clock=Clock+0.2
+    render(); render()
+    assert(tool.activations == 1)
+    unload()
+end)
+check("a ready loaded backup replaces a disabled equipped gun", function()
+    setupWeapons()
+    local disabled = makeTool()
+    disabled.Enabled = false
+    local backup = storeTool(6)
+    localPlayer.Character.Gun = disabled
+    render()
+    assert(localPlayer.Character.Gun == backup and backup.Parent == localPlayer.Character)
+    assert(disabled.activations == 0)
+    unload()
+    backpack.tools = {}
+end)
+check("camera obstruction blocks crosshair shots even when the muzzle path is clear", function()
+    setupWeapons()
+    tool = makeTool()
+    local raycast = environment.workspace.Raycast
+    environment.workspace.Raycast = function(_, origin)
+        if origin == environment.workspace.CurrentCamera.CFrame.Position then
+            return { Instance = { IsDescendantOf = function() return false end } }
+        end
+    end
+    render()
+    Clock=Clock+0.2
+    render(); render()
+    assert(tool.activations == 0 and find("AutoKillStatus").Text == "Crosshair blocked by geometry")
+    environment.workspace.Raycast = raycast
+    unload()
+end)
+check("weapon activation errors stop the run without breaking the render loop", function()
+    setupWeapons()
+    tool = makeTool()
+    tool.Activate = function() error("Weapon unavailable") end
+    render()
+    Clock=Clock+0.2
+    assert(pcall(render))
+    assert(pcall(render))
+    assert(find("AutoKillToggle").Text == "Auto Kill (test): OFF")
+    assert(find("AutoKillStatus").Text == "Weapon activation failed; stopped")
+    assert(not tool.held)
+    unload()
+end)
+
+check("failed equip stops cleanly without requesting reload or firing", function()
+    setupWeapons()
+    local backup = storeTool(6)
+    local equip = localPlayer.Character.Humanoid.EquipTool
+    localPlayer.Character.Humanoid.EquipTool = function() error("Equip rejected") end
+    assert(pcall(render))
+    assert(find("AutoKillToggle").Text == "Auto Kill (test): OFF")
+    assert(find("AutoKillStatus").Text == "Weapon equip failed; stopped")
+    assert(backup.activations == 0 and #reloadRemote.requests == 0)
+    localPlayer.Character.Humanoid.EquipTool = equip
+    unload()
+    backpack.tools = {}
+end)
+check("failed reload stops cleanly without firing an empty weapon", function()
+    setupWeapons()
+    tool = makeTool()
+    tool.Ammo.Value = 0
+    local reload = reloadRemote.FireServer
+    reloadRemote.FireServer = function() error("Reload unavailable") end
+    assert(pcall(render))
+    assert(find("AutoKillToggle").Text == "Auto Kill (test): OFF")
+    assert(find("AutoKillStatus").Text == "Reload request failed; stopped" and tool.activations == 0)
+    reloadRemote.FireServer = reload
+    unload()
+end)
+check("approach errors stop before aiming or firing", function()
+    setupWeapons()
+    tool = makeTool()
+    local model = localPlayer.Character
+    local pivotTo = model.PivotTo
+    model.PivotTo = function() error("Character not movable") end
+    assert(pcall(render))
+    assert(find("AutoKillToggle").Text == "Auto Kill (test): OFF")
+    assert(find("AutoKillStatus").Text == "Target approach failed; stopped" and tool.activations == 0)
+    model.PivotTo = pivotTo
+    unload()
+end)
+check("failed weapon release prevents further activation attempts", function()
+    setupWeapons()
+    tool = makeTool()
+    render()
+    Clock=Clock+0.2
+    render()
+    assert(tool.activations == 1)
+    local deactivate = tool.Deactivate
+    tool.Deactivate = function() error("Release unavailable") end
+    Clock=Clock+0.2
+    assert(pcall(render))
+    assert(find("AutoKillToggle").Text == "Auto Kill (test): OFF")
+    assert(find("AutoKillStatus").Text == "Weapon release failed; stopped" and tool.activations == 1)
+    tool.Deactivate = deactivate
+    tool:Deactivate()
+    unload()
+end)
+
+local function manualWeapon()
+    setupWeapons()
+    find("AutoKillToggle").Activated:Fire()
+    return makeTool()
+end
+local function holdFire(processed)
+    inputService.InputBegan:Fire(input("MouseButton1"), processed or false)
+end
+local function releaseFire()
+    inputService.InputEnded:Fire(input("MouseButton1"))
+end
+check("rapid fire and auto reload start enabled with configurable keys on every run", function()
+    fresh({ Version=1, Settings={ RapidFire=false, AutoReload=false }, Keybinds={ RapidFire="G", AutoReload="H" } })
+    assert(find("RapidFireToggle").Text == "Rapid Fire: ON")
+    assert(find("AutoReloadToggle").Text == "Auto Reload: ON")
+    assert(find("RapidFireKeybind").Text == "G" and find("AutoReloadKeybind").Text == "H")
+    pressKey("G")
+    assert(find("RapidFireToggle").Text == "Rapid Fire: OFF")
+    unload()
+    run()
+    assert(find("RapidFireToggle").Text == "Rapid Fire: ON")
+    unload()
+end)
+check("manual rapid fire requires held input and stops immediately on release", function()
+    local gun = manualWeapon()
+    render()
+    assert(gun.activations == 0)
+    local view = environment.workspace.CurrentCamera.CFrame
+    holdFire()
+    render()
+    assert(gun.activations == 1)
+    Clock=Clock+0.049
+    render()
+    assert(gun.activations == 1)
+    Clock=Clock+0.002
+    render()
+    assert(gun.activations == 2)
+    releaseFire()
+    assert(not gun.held)
+    Clock=Clock+1
+    render()
+    assert(gun.activations == 2 and environment.workspace.CurrentCamera.CFrame == view)
+    unload()
+end)
+check("UI input and keybind capture do not start manual firing", function()
+    local gun = manualWeapon()
+    holdFire(true)
+    render()
+    assert(gun.activations == 0)
+    releaseFire()
+    find("RapidFireKeybind").Activated:Fire()
+    holdFire()
+    pressKey("Escape")
+    render()
+    assert(gun.activations == 0)
+    unload()
+end)
+check("auto reload requests immediately on an empty equipped magazine without changing ammo", function()
+    local gun = manualWeapon()
+    gun.Ammo.Value=0
+    render()
+    assert(#reloadRemote.requests == 1 and gun.Ammo.Value == 0)
+    render(); render()
+    assert(#reloadRemote.requests == 1)
+    localPlayer.Character.BodyEffects=effects({ Reload=true })
+    Clock=Clock+4
+    render()
+    assert(#reloadRemote.requests == 1 and gun.activations == 0)
+    localPlayer.Character.BodyEffects=nil
+    gun.Ammo.Value=6
+    render()
+    gun.Ammo.Value=0
+    render()
+    assert(#reloadRemote.requests == 2 and gun.Ammo.Value == 0)
+    unload()
+end)
+check("manual repeat never forces weapon readiness or edits its cooldown", function()
+    local gun = manualWeapon()
+    gun.Enabled=false
+    gun.ShootingCooldown=0.4
+    holdFire()
+    Clock=Clock+1
+    render(); render()
+    assert(gun.activations == 0 and gun.Enabled == false and gun.ShootingCooldown == 0.4)
+    gun.Enabled=true
+    render()
+    assert(gun.activations == 1 and gun.Ammo.Value == 6)
+    releaseFire()
+    unload()
+end)
+check("Auto Kill and manual fire share reload throttling without duplicate shots", function()
+    setupWeapons()
+    local gun=makeTool()
+    holdFire()
+    render()
+    Clock=Clock+0.2
+    render(); render()
+    local snapshot=environment.shared.DersHood.GetDiagnostics()
+    assert(gun.activations == 1 and snapshot.Counters.ManualShotAttempts == 0)
+    gun.Ammo.Value=0
+    render()
+    assert(#reloadRemote.requests == 1)
+    find("AutoKillToggle").Activated:Fire()
+    Clock=Clock+0.1
+    render()
+    assert(#reloadRemote.requests == 1)
+    releaseFire()
+    unload()
+end)
+check("manual fire pauses on focus loss and errors disable only its feature", function()
+    local gun=manualWeapon()
+    holdFire()
+    render()
+    inputService.WindowFocusReleased:Fire()
+    Clock=Clock+1
+    render()
+    assert(gun.activations == 1 and not gun.held)
+    inputService.WindowFocused:Fire()
+    gun.Activate=function() error("Manual fire unavailable") end
+    holdFire()
+    assert(pcall(render))
+    assert(find("RapidFireToggle").Text == "Rapid Fire: OFF")
+    assert(find("AutoReloadToggle").Text == "Auto Reload: ON")
+    releaseFire()
+    unload()
+end)
+check("turning off auto reload prevents both manual and Auto Kill requests", function()
+    setupWeapons()
+    local gun=makeTool()
+    gun.Ammo.Value=0
+    find("AutoReloadToggle").Activated:Fire()
+    render()
+    assert(#reloadRemote.requests == 0)
+    assert(find("AutoKillStatus").Text == "Magazine empty; auto reload off")
+    find("AutoKillToggle").Activated:Fire()
+    render()
+    assert(#reloadRemote.requests == 0)
+    unload()
+end)
+
+check("respawn clears held fire before a replacement character receives a gun", function()
+    local gun=manualWeapon()
+    holdFire()
+    render()
+    assert(gun.activations == 1)
+    localPlayer.CharacterRemoving:Fire(localPlayer.Character)
+    assert(not gun.held)
+    localPlayer.Character=character(20)
+    local replacement=makeTool()
+    Clock=Clock+1
+    render()
+    assert(replacement.activations == 0)
+    unload()
+end)
+
+local function enableReloadRetreat()
+    if find("ReloadVoidToggle").Text == "Reload Void: OFF" then find("ReloadVoidToggle").Activated:Fire() end
+end
+check("reload retreat starts enabled and has a selectable F7 binding", function()
+    fresh()
+    assert(find("ReloadVoidToggle").Text == "Reload Void: ON")
+    assert(find("ReloadVoidKeybind").Text == "F7")
+    unload()
+end)
+check("empty manual gun retreats before requesting reload and resumes only after completion", function()
+    local gun=manualWeapon()
+    enableReloadRetreat()
+    holdFire()
+    render()
+    assert(gun.activations == 1)
+    gun.Ammo.Value=0
+    render()
+    local model=localPlayer.Character
+    local proxy=model.lastClone
+    assert(model.HumanoidRootPart.Position.X == 10000)
+    assert(find("VoidToggle").Text == "Void (T): RELOAD" and #reloadRemote.requests == 1)
+    assert(environment.shared.DersHood.GetDiagnostics().ReloadRetreatActive)
+    assert(environment.workspace.CurrentCamera.CameraSubject == proxy.Humanoid)
+    gun.Ammo.Value=6
+    model.BodyEffects=effects({ Reload=true })
+    Clock=Clock+0.2
+    render()
+    assert(gun.activations == 1 and not proxy.destroyed)
+    model.BodyEffects=nil
+    render()
+    assert(proxy.destroyed and find("VoidToggle").Text == "Void (T): OFF")
+    assert(model.HumanoidRootPart.Position.X == 0)
+    render()
+    assert(gun.activations == 2)
+    releaseFire()
+    unload()
+end)
+check("user-enabled void stays enabled across Auto Kill reload retreats", function()
+    setupWeapons()
+    enableReloadRetreat()
+    tool=makeTool()
+    pressT()
+    local model=localPlayer.Character
+    local proxy=model.lastClone
+    render()
+    Clock=Clock+0.2
+    render(); render()
+    assert(tool.activations == 1)
+    tool.Ammo.Value=0
+    render()
+    assert(model.HumanoidRootPart.Position.X == 10000)
+    assert(find("VoidToggle").Text == "Void (T): RELOAD")
+    assert(environment.shared.DersHood.GetDiagnostics().VoidPhase == "reload")
+    tool.Ammo.Value=6
+    Clock=Clock+0.2
+    render()
+    assert(not proxy.destroyed and find("VoidToggle").Text == "Void (T): COMBAT")
+    Clock=Clock+0.2
+    render(); render()
+    assert(tool.activations == 2)
+    unload()
+end)
+check("native reload state retreats even when automatic reload requests are disabled", function()
+    local gun=manualWeapon()
+    enableReloadRetreat()
+    find("AutoReloadToggle").Activated:Fire()
+    localPlayer.Character.BodyEffects=effects({ Reload=true })
+    render()
+    assert(find("VoidToggle").Text == "Void (T): RELOAD" and #reloadRemote.requests == 0)
+    localPlayer.Character.BodyEffects=nil
+    render()
+    assert(find("VoidToggle").Text == "Void (T): OFF" and gun.Ammo.Value == 6)
+    unload()
+end)
+check("manual void cancellation is respected until the magazine refills", function()
+    local gun=manualWeapon()
+    enableReloadRetreat()
+    gun.Ammo.Value=0
+    render()
+    pressT()
+    Clock=Clock+0.2
+    render()
+    assert(find("VoidToggle").Text == "Void (T): OFF")
+    assert(not environment.shared.DersHood.GetDiagnostics().ReloadRetreatActive)
+    gun.Ammo.Value=6
+    render()
+    gun.Ammo.Value=0
+    render()
+    assert(find("VoidToggle").Text == "Void (T): RELOAD")
+    unload()
+end)
+check("a reload timeout returns the avatar and stops automatic reload retries", function()
+    local gun=manualWeapon()
+    enableReloadRetreat()
+    gun.Ammo.Value=0
+    render()
+    local proxy=localPlayer.Character.lastClone
+    Clock=Clock+15.1
+    render()
+    assert(proxy.destroyed and find("VoidToggle").Text == "Void (T): OFF")
+    assert(find("AutoReloadToggle").Text == "Auto Reload: OFF")
+    assert(environment.shared.DersHood.GetDiagnostics().ReloadRetreatIssue == "Reload timed out")
+    local requests=#reloadRemote.requests
+    Clock=Clock+4
+    render()
+    assert(#reloadRemote.requests == requests and gun.Ammo.Value == 0)
+    unload()
+end)
+check("unequipping during a reload retreat restores normal camera control", function()
+    local gun=manualWeapon()
+    enableReloadRetreat()
+    gun.Ammo.Value=0
+    render()
+    local model=localPlayer.Character
+    gun.Parent=backpack
+    model.Gun=nil
+    render()
+    assert(find("VoidToggle").Text == "Void (T): OFF")
+    assert(environment.workspace.CurrentCamera.CameraSubject == model.Humanoid)
+    unload()
+end)
+check("position corrections during reload retreat are preserved", function()
+    local gun=manualWeapon()
+    enableReloadRetreat()
+    gun.Ammo.Value=0
+    render()
+    localPlayer.Character:PivotTo(frame(3,0,20))
+    render()
+    assert(localPlayer.Character.HumanoidRootPart.Position.X == 3)
+    assert(find("VoidToggle").Text == "Void (T): OFF")
+    assert(not environment.shared.DersHood.GetDiagnostics().ReloadRetreatActive)
+    unload()
+end)
+check("reload errors unwind an automatically created retreat", function()
+    local gun=manualWeapon()
+    enableReloadRetreat()
+    gun.Ammo.Value=0
+    local reload=reloadRemote.FireServer
+    reloadRemote.FireServer=function() error("Reload rejected") end
+    render()
+    assert(find("VoidToggle").Text == "Void (T): OFF")
+    assert(localPlayer.Character.lastClone.destroyed)
+    assert(find("AutoReloadToggle").Text == "Auto Reload: OFF")
+    reloadRemote.FireServer=reload
+    unload()
+end)
+check("unload removes an active reload retreat and returns the real character", function()
+    local gun=manualWeapon()
+    enableReloadRetreat()
+    gun.Ammo.Value=0
+    render()
+    local model=localPlayer.Character
+    local proxy=model.lastClone
+    unload()
+    assert(proxy.destroyed and model.HumanoidRootPart.Position.X == 0)
+    assert(environment.workspace.CurrentCamera.CameraSubject == model.Humanoid)
+end)
+
+check("failed reload retreat setup stops requests without repeated clone attempts", function()
+    local gun=manualWeapon()
+    enableReloadRetreat()
+    gun.Ammo.Value=0
+    local model=localPlayer.Character
+    local clone=model.Clone
+    local attempts=0
+    model.Clone=function() attempts=attempts+1; error("Clone unavailable") end
+    render(); render()
+    assert(attempts == 1 and #reloadRemote.requests == 0)
+    assert(find("AutoReloadToggle").Text == "Auto Reload: OFF")
+    assert(find("VoidToggle").Text == "Void (T): OFF")
+    model.Clone=clone
+    unload()
+end)
+check("respawn during reload retreat cleans up without moving the departing character", function()
+    local gun=manualWeapon()
+    enableReloadRetreat()
+    gun.Ammo.Value=0
+    render()
+    local model=localPlayer.Character
+    local parked=model.HumanoidRootPart.Position
+    local proxy=model.lastClone
+    localPlayer.CharacterRemoving:Fire(model)
+    assert(proxy.destroyed and model.HumanoidRootPart.Position == parked)
+    assert(not environment.shared.DersHood.GetDiagnostics().ReloadRetreatActive)
+    localPlayer.Character=character(20)
+    render()
+    assert(find("VoidToggle").Text == "Void (T): OFF")
+    unload()
+end)
+check("disabling reload void ends only its automatically created retreat", function()
+    local gun=manualWeapon()
+    enableReloadRetreat()
+    gun.Ammo.Value=0
+    render()
+    find("ReloadVoidToggle").Activated:Fire()
+    render()
+    assert(find("VoidToggle").Text == "Void (T): OFF")
+    assert(find("AutoReloadToggle").Text == "Auto Reload: ON")
+    assert(gun.Ammo.Value == 0 and #reloadRemote.requests == 1)
+    unload()
+end)
+
+local function enableCombatMove()
+    if find("CombatMoveToggle").Text == "Combat Move: OFF" then find("CombatMoveToggle").Activated:Fire() end
+end
+check("combat movement defaults on and has a configurable F8 binding", function()
+    fresh()
+    assert(find("CombatMoveToggle").Text == "Combat Move: ON")
+    assert(find("CombatMoveKeybind").Text == "F8")
+    unload()
+end)
+check("crosshair aligns on teleport and firing starts on the first confirmed landing frame", function()
+    setupWeapons()
+    enableCombatMove()
+    tool=makeTool()
+    render()
+    assert(tool.activations == 0)
+    assertAutoCrosshairAligned()
+    Clock=Clock+0.049
+    render()
+    assert(tool.activations == 0)
+    Clock=Clock+0.002
+    render()
+    assert(tool.activations == 1)
+    unload()
+end)
+check("combat movement changes nearby positions without teleporting every render", function()
+    setupWeapons()
+    enableCombatMove()
+    tool=makeTool()
+    render()
+    Clock=Clock+0.051
+    render()
+    local previous=localPlayer.Character.HumanoidRootPart.Position
+    for step=1,3 do
+        local counters=environment.shared.DersHood.GetDiagnostics().Counters
+        for _=1,10 do render() end
+        assert(environment.shared.DersHood.GetDiagnostics().Counters.RepositionAttempts == counters.RepositionAttempts)
+        Clock=Clock+0.251
+        render()
+        local position=localPlayer.Character.HumanoidRootPart.Position
+        assert((position-previous).Magnitude > 2)
+        assert((position-remotePlayer.Character.HumanoidRootPart.Position).Magnitude < 7)
+        local shots=tool.activations
+        assertAutoCrosshairAligned()
+        Clock=Clock+0.051
+        render()
+        assert(tool.activations == shots+1)
+        previous=position
+    end
+    assert(environment.shared.DersHood.GetDiagnostics().Counters.RepositionAttempts == 3)
+    unload()
+end)
+check("blocked combat positions are skipped before teleporting", function()
+    setupWeapons()
+    enableCombatMove()
+    tool=makeTool()
+    local raycast=environment.workspace.Raycast
+    environment.workspace.Raycast=function(_, origin, direction)
+        local destination=origin+direction
+        if math.abs(destination.Z-26)<0.001 then
+            return { Instance={ IsDescendantOf=function() return false end } }
+        end
+    end
+    render()
+    assert(localPlayer.Character.HumanoidRootPart.Position.X == 6)
+    assert(environment.shared.DersHood.GetDiagnostics().CombatPositionIndex == 2)
+    assert(tool.activations == 0)
+    environment.workspace.Raycast=raycast
+    unload()
+end)
+check("fully blocked movement pauses with bounded position-search retries", function()
+    setupWeapons()
+    enableCombatMove()
+    tool=makeTool()
+    local raycast=environment.workspace.Raycast
+    local checks=0
+    environment.workspace.Raycast=function()
+        checks=checks+1
+        return { Instance={ IsDescendantOf=function() return false end } }
+    end
+    local original=localPlayer.Character.HumanoidRootPart.Position
+    render()
+    assert(find("AutoKillStatus").Text == "No clear position near target")
+    assert(localPlayer.Character.HumanoidRootPart.Position == original and tool.activations == 0)
+    local firstChecks=checks
+    render(); render()
+    assert(checks == firstChecks)
+    environment.workspace.Raycast=raycast
+    unload()
+end)
+check("combat movement stops on a rejected landing without overriding the corrected position", function()
+    setupWeapons()
+    enableCombatMove()
+    tool=makeTool()
+    render()
+    Clock=Clock+0.051
+    render()
+    local previous=localPlayer.Character.HumanoidRootPart.CFrame
+    Clock=Clock+0.251
+    render()
+    localPlayer.Character:PivotTo(previous)
+    Clock=Clock+0.051
+    local before=tool.activations
+    render()
+    assert(find("AutoKillToggle").Text == "Auto Kill (test): OFF")
+    assert(localPlayer.Character.HumanoidRootPart.CFrame == previous and tool.activations == before)
+    unload()
+end)
+check("combat movement pauses during reload retreat and resumes afterward", function()
+    setupWeapons()
+    enableCombatMove()
+    enableReloadRetreat()
+    tool=makeTool()
+    render()
+    Clock=Clock+0.051
+    render()
+    tool.Ammo.Value=0
+    render()
+    assert(find("VoidToggle").Text == "Void (T): RELOAD")
+    local moves=environment.shared.DersHood.GetDiagnostics().Counters.RepositionAttempts
+    Clock=Clock+1
+    render()
+    assert(environment.shared.DersHood.GetDiagnostics().Counters.RepositionAttempts == moves)
+    assert(localPlayer.Character.HumanoidRootPart.Position.X >= 10000)
+    tool.Ammo.Value=6
+    render()
+    render()
+    Clock=Clock+0.051
+    render()
+    assert(tool.activations == 2 and find("VoidToggle").Text == "Void (T): OFF")
+    unload()
+end)
+check("combat movement can be disabled without losing target aim", function()
+    setupWeapons()
+    enableCombatMove()
+    tool=makeTool()
+    render()
+    Clock=Clock+0.051
+    render()
+    pressKey("F8")
+    local position=localPlayer.Character.HumanoidRootPart.Position
+    Clock=Clock+1
+    render()
+    assert(localPlayer.Character.HumanoidRootPart.Position == position)
+    assertAutoCrosshairAligned()
+    assert(environment.shared.DersHood.GetDiagnostics().CombatMove == false)
+    unload()
+end)
+
+check("combat movement continues during weapon cooldown without sending extra shots", function()
+    setupWeapons()
+    enableCombatMove()
+    tool=makeTool()
+    render()
+    Clock=Clock+0.051
+    render()
+    assert(tool.activations == 1)
+    localPlayer.Character.BodyEffects=effects({ GunFiring=true })
+    for _=1,2 do
+        local previous=localPlayer.Character.HumanoidRootPart.Position
+        Clock=Clock+0.251
+        render()
+        assert((localPlayer.Character.HumanoidRootPart.Position-previous).Magnitude > 2)
+        Clock=Clock+0.051
+        render()
+        assert(tool.activations == 1)
+        assert(find("AutoKillStatus").Text == "Waiting for weapon cooldown")
+    end
+    localPlayer.Character.BodyEffects=nil
+    render()
+    assert(tool.activations == 2)
+    unload()
+end)
+
+local function setInterval(ms)
+    find("FireIntervalInput").Text=tostring(ms)
+    find("FireIntervalInput").FocusLost:Fire()
+end
+check("rapid trigger defaults to 20 ms and validates saved timing controls", function()
+    fresh()
+    assert(find("FireIntervalInput").Text == "20")
+    find("FireSlower").Activated:Fire()
+    assert(find("FireIntervalInput").Text == "30")
+    find("FireFaster").Activated:Fire()
+    assert(find("FireIntervalInput").Text == "20")
+    setInterval(40)
+    assert(saved().Settings.FireIntervalMs == 40)
+    for _, invalid in ipairs({ "0", "-1", "201", "nan", "bad" }) do
+        setInterval(invalid)
+        assert(find("FireIntervalInput").Text == "40")
+    end
+    unload()
+    run()
+    assert(find("FireIntervalInput").Text == "40")
+    unload()
+end)
+check("20 ms trigger cadence avoids frame rounding and sends no catch-up burst", function()
+    local gun=manualWeapon()
+    setInterval(20)
+    gun.Ammo.Value=100
+    gun.MaxAmmo.Value=100
+    local activate=gun.Activate
+    function gun:Activate() activate(self); self.Ammo.Value=self.Ammo.Value-1 end
+    local view=environment.workspace.CurrentCamera.CFrame
+    holdFire()
+    render()
+    for _=1,15 do
+        local previous=gun.activations
+        Clock=Clock+1/60
+        render()
+        assert(gun.activations-previous <= 1)
+    end
+    assert(gun.activations >= 12 and gun.activations <= 13)
+    assert(environment.workspace.CurrentCamera.CFrame == view)
+    local previous=gun.activations
+    Clock=Clock+2
+    render()
+    assert(gun.activations == previous+1)
+    releaseFire()
+    unload()
+end)
+check("rapid trigger allows delayed ammo updates before applying backoff", function()
+    local gun=manualWeapon()
+    setInterval(20)
+    holdFire()
+    render()
+    for _=1,12 do Clock=Clock+0.021; render() end
+    assert(gun.activations == 13)
+    Clock=Clock+0.3
+    render()
+    local attempts=gun.activations
+    Clock=Clock+0.021
+    render()
+    assert(gun.activations == attempts and find("WeaponStatus").Text == "Waiting for shot confirmation")
+    gun.Ammo.Value=5
+    Clock=Clock+0.021
+    render()
+    assert(gun.activations == attempts+1)
+    releaseFire()
+    unload()
+end)
+check("a fresh trigger press starts a new repeat window without aiming", function()
+    local gun=manualWeapon()
+    setInterval(20)
+    local view=environment.workspace.CurrentCamera.CFrame
+    holdFire()
+    render()
+    releaseFire()
+    Clock=Clock+0.001
+    holdFire()
+    render()
+    assert(gun.activations == 2 and environment.workspace.CurrentCamera.CFrame == view)
+    releaseFire()
+    unload()
+end)
+check("Auto Kill recovers a blocked first shot by trying another nearby angle", function()
+    setupWeapons()
+    enableCombatMove()
+    tool=makeTool()
+    local raycast=environment.workspace.Raycast
+    environment.workspace.Raycast=function(_, origin)
+        local root=localPlayer.Character.HumanoidRootPart
+        if origin == environment.workspace.CurrentCamera.CFrame.Position and math.abs(root.Position.Z-26)<0.001 then
+            return { Instance={ IsDescendantOf=function() return false end } }
+        end
+    end
+    render()
+    Clock=Clock+0.051
+    render()
+    assert(tool.activations == 0 and environment.shared.DersHood.GetDiagnostics().RecoveringAim)
+    Clock=Clock+0.251
+    render()
+    assert(localPlayer.Character.HumanoidRootPart.Position.X == 6)
+    Clock=Clock+0.051
+    render()
+    assert(tool.activations == 1 and not environment.shared.DersHood.GetDiagnostics().RecoveringAim)
+    environment.workspace.Raycast=raycast
+    unload()
+end)
+check("unreachable firing angles stop after a bounded recovery cycle", function()
+    setupWeapons()
+    enableCombatMove()
+    tool=makeTool()
+    local raycast=environment.workspace.Raycast
+    environment.workspace.Raycast=function(_, origin)
+        if origin == environment.workspace.CurrentCamera.CFrame.Position then
+            return { Instance={ IsDescendantOf=function() return false end } }
+        end
+    end
+    render()
+    Clock=Clock+0.051
+    render()
+    for _=1,8 do
+        Clock=Clock+0.251
+        render()
+        Clock=Clock+0.051
+        render()
+    end
+    Clock=Clock+0.251
+    render()
+    assert(tool.activations == 0 and find("AutoKillToggle").Text == "Auto Kill (test): OFF")
+    assert(find("AutoKillStatus").Text == "No clear firing angle; stopped")
+    assert(environment.shared.DersHood.GetDiagnostics().RecoveryAttempts == 8)
+    environment.workspace.Raycast=raycast
+    unload()
+end)
+
+local function finishTweens()
+    for _, tween in ipairs(tweenService.created) do tween:Complete() end
+end
+local function childNamed(parent, name)
+    for _, object in ipairs(Instances) do
+        if object.Parent == parent and object.Name == name then return object end
+    end
+    error("Missing child " .. name)
+end
+check("entrance moves only the visual layer and preserves the saved drag position", function()
+    tweenService.deferred = true
+    fresh({ Version = 1, PanelPosition = { X = 80, Y = 90 } })
+    local panel, visual = find("DersHoodControls"), find("PanelVisual")
+    assert(panel.Visible and panel.Position.X.Offset == 80 and panel.Position.Y.Offset == 90)
+    assert(visual.GroupTransparency == 1 and visual.Position.Y.Offset == 7)
+    local entrance = tweenService.created[#tweenService.created]
+    assert(entrance.info.Time == 0.300)
+    finishTweens()
+    assert(visual.GroupTransparency == 0 and visual.Position.Y.Offset == 0)
+end)
+check("hide persists immediately and rapid reopening cancels its stale completion", function()
+    find("ToggleUI").Activated:Fire()
+    local exit = tweenService.created[#tweenService.created]
+    assert(exit.info.Time == 0.155)
+    assert(saved().PanelVisible == false and find("DersHoodControls").Visible)
+    find("ToggleUI").Activated:Fire()
+    assert(exit.cancelled and saved().PanelVisible == true)
+    exit.Completed:Fire("Completed")
+    finishTweens()
+    assert(find("DersHoodControls").Visible and find("PanelVisual").GroupTransparency == 0)
+end)
+check("completed exit hides the panel without changing its stored position", function()
+    find("ToggleUI").Activated:Fire()
+    finishTweens()
+    assert(not find("DersHoodControls").Visible)
+    assert(saved().PanelPosition.X == 80 and saved().PanelPosition.Y == 90)
+    find("ToggleUI").Activated:Fire()
+    finishTweens()
+end)
+check("leaving a hovered button cancels its pending highlight and restores its state", function()
+    local button = find("AimlockToggle")
+    button.MouseEnter:Fire()
+    local hover = tweenService.created[#tweenService.created]
+    button.MouseLeave:Fire()
+    assert(hover.cancelled)
+    finishTweens()
+    assert(button.BackgroundColor3[1] == 20 and button.TextColor3[1] == 242)
+    button.Activated:Fire()
+    button.MouseEnter:Fire()
+    button.MouseLeave:Fire()
+    finishTweens()
+    assert(button.BackgroundColor3[1] == 242 and button.TextColor3[1] == 11)
+end)
+check("press feedback releases on mouse up and window focus loss", function()
+    local button = find("ShowNameToggle")
+    local scale = childNamed(button, "PressScale")
+    button.InputBegan:Fire(input("MouseButton1"))
+    finishTweens()
+    assert(scale.Scale == 0.975)
+    button.InputEnded:Fire(input("MouseButton1"))
+    finishTweens()
+    assert(scale.Scale == 1)
+    button.InputBegan:Fire(input("Touch"))
+    finishTweens()
+    inputService.WindowFocusReleased:Fire()
+    finishTweens()
+    assert(scale.Scale == 1)
+end)
+check("reduced motion settles an in-progress hide and removes press scaling", function()
+    find("ToggleUI").Activated:Fire()
+    local exit = tweenService.created[#tweenService.created]
+    guiService.ReducedMotionEnabled = true
+    guiService.MotionChanged:Fire()
+    assert(exit.cancelled and not find("DersHoodControls").Visible)
+    assert(find("PanelVisual").Position.Y.Offset == 0)
+    local count = #tweenService.created
+    find("ToggleUI").Activated:Fire()
+    find("ShowNameToggle").InputBegan:Fire(input("MouseButton1"))
+    assert(find("DersHoodControls").Visible and find("PanelVisual").GroupTransparency == 0)
+    assert(childNamed(find("ShowNameToggle"), "PressScale").Scale == 1)
+    assert(#tweenService.created == count)
+    guiService.ReducedMotionEnabled = false
+end)
+check("unload cancels pending transitions and their completion listeners", function()
+    find("ToggleUI").Activated:Fire()
+    local exit = tweenService.created[#tweenService.created]
+    unload()
+    assert(exit.cancelled and environment.shared.DersHood == nil)
+    for _, listener in ipairs(exit.Completed.listeners) do assert(not listener.Connected) end
+    exit.Completed:Fire("Completed")
+    tweenService.deferred = false
+end)
+
+check("combat movement retries after 100 ms and still confirms each landing", function()
+    setupWeapons()
+    enableCombatMove()
+    tool=makeTool()
+    render()
+    Clock=Clock+0.051
+    render()
+    local position=localPlayer.Character.HumanoidRootPart.Position
+    Clock=Clock+0.099
+    render()
+    assert(localPlayer.Character.HumanoidRootPart.Position == position)
+    Clock=Clock+0.002
+    render()
+    assert((localPlayer.Character.HumanoidRootPart.Position-position).Magnitude > 2)
+    local shots=tool.activations
+    Clock=Clock+0.049
+    render()
+    assert(tool.activations == shots)
+    Clock=Clock+0.002
+    render()
+    assert(tool.activations == shots+1)
+    unload()
+end)
+
+local function partialCoverTarget(partName)
+    setupWeapons()
+    tool=makeTool()
+    local target=remotePlayer.Character
+    local torso={ Name=partName or "UpperTorso", Position=vector(0,1.5,20), Parent=target,
+        IsA=function(_,kind) return kind == "BasePart" end }
+    target[torso.Name]=torso
+    local head=target.Head
+    local flags={ HeadBlocked=true, BodyBlocked=false }
+    local raycast=environment.workspace.Raycast
+    environment.workspace.Raycast=function(_,origin,direction)
+        local destination=origin+direction
+        if ((destination-head.Position).Magnitude<0.001 and flags.HeadBlocked)
+            or ((destination-torso.Position).Magnitude<0.001 and flags.BodyBlocked) then
+            return { Instance={ IsDescendantOf=function() return false end } }
+        end
+    end
+    return target,torso,flags,raycast
+end
+check("Auto Kill shoots an exposed torso when the head is blocked", function()
+    local target,torso,_,raycast=partialCoverTarget()
+    render()
+    Clock=Clock+0.051
+    render()
+    assert(tool.activations == 1)
+    assert(positionRemote.OnClientInvoke("MOUSEPOS") == torso.Position)
+    assert(environment.shared.DersHood.GetDiagnostics().AimPart == "UpperTorso")
+    environment.workspace.Raycast=raycast
+    unload()
+end)
+
+check("body aim stays stable briefly before returning to a visible head", function()
+    local _,torso,flags,raycast=partialCoverTarget()
+    render()
+    Clock=Clock+0.051
+    render()
+    flags.HeadBlocked=false
+    Clock=Clock+0.051
+    render()
+    assert(environment.shared.DersHood.GetDiagnostics().AimPart == "UpperTorso")
+    assert(positionRemote.OnClientInvoke("MOUSEPOS") == torso.Position)
+    Clock=Clock+0.201
+    render()
+    assert(environment.shared.DersHood.GetDiagnostics().AimPart == "Head")
+    environment.workspace.Raycast=raycast
+    unload()
+end)
+check("a newly obstructed torso is abandoned immediately for a clear head", function()
+    local target,_,flags,raycast=partialCoverTarget()
+    render()
+    Clock=Clock+0.051
+    render()
+    flags.HeadBlocked=false
+    flags.BodyBlocked=true
+    Clock=Clock+0.051
+    render()
+    assert(environment.shared.DersHood.GetDiagnostics().AimPart == "Head")
+    assert(positionRemote.OnClientInvoke("MOUSEPOS") == target.Head.Position)
+    environment.workspace.Raycast=raycast
+    unload()
+end)
+check("R6 torso fallback works without R15 parts", function()
+    local _,torso,_,raycast=partialCoverTarget("Torso")
+    render()
+    Clock=Clock+0.051
+    render()
+    assert(tool.activations == 1 and positionRemote.OnClientInvoke("MOUSEPOS") == torso.Position)
+    assert(environment.shared.DersHood.GetDiagnostics().AimPart == "Torso")
+    environment.workspace.Raycast=raycast
+    unload()
+end)
+check("temporarily missing head does not prevent a clear torso shot", function()
+    local target,torso,_,raycast=partialCoverTarget()
+    target.Head.Parent=nil
+    target.Head=nil
+    render()
+    Clock=Clock+0.051
+    render()
+    assert(tool.activations == 1 and positionRemote.OnClientInvoke("MOUSEPOS") == torso.Position)
+    environment.workspace.Raycast=raycast
+    unload()
+end)
+check("fully obstructed target parts prevent firing", function()
+    local _,_,flags,raycast=partialCoverTarget()
+    flags.BodyBlocked=true
+    render()
+    Clock=Clock+0.051
+    render()
+    assert(tool.activations == 0 and find("AutoKillStatus").Text == "Shot blocked by geometry")
+    environment.workspace.Raycast=raycast
+    unload()
+end)
+check("destroyed torso references do not survive into weapon aiming", function()
+    local target,torso,flags,raycast=partialCoverTarget()
+    render()
+    Clock=Clock+0.051
+    render()
+    torso.Parent=nil
+    target.UpperTorso=nil
+    flags.HeadBlocked=false
+    Clock=Clock+0.051
+    render()
+    assert(positionRemote.OnClientInvoke("MOUSEPOS") == target.Head.Position)
+    assert(environment.shared.DersHood.GetDiagnostics().AimPart == "Head")
+    environment.workspace.Raycast=raycast
+    unload()
+end)
+check("target health observations record decreases without claiming attribution", function()
+    setupWeapons()
+    tool=makeTool()
+    render()
+    remotePlayer.Character.Humanoid.Health=80
+    Clock=Clock+0.051
+    render()
+    local snapshot=environment.shared.DersHood.GetDiagnostics()
+    assert(snapshot.ObservedTargetHealth == 80 and snapshot.ObservedHealthLoss == 20)
+    remotePlayer.Character.Humanoid.Health=95
+    render()
+    remotePlayer.Character.Humanoid.Health=70
+    render()
+    remotePlayer.Character.BodyEffects=effects({ ["K.O"]=true })
+    render()
+    snapshot=environment.shared.DersHood.GetDiagnostics()
+    assert(snapshot.ObservedHealthLoss == 45 and snapshot.ObservedTargetDowned)
+    assert(find("AutoKillToggle").Text == "Auto Kill (test): OFF")
+    unload()
+end)
+check("ammo observations separate consumption from refills and weapon switches", function()
+    setupWeapons()
+    tool=makeTool()
+    render()
+    tool.Ammo.Value=5
+    Clock=Clock+0.051
+    render()
+    assert(environment.shared.DersHood.GetDiagnostics().ObservedAmmoConsumed == 1)
+    tool.Ammo.Value=6
+    render()
+    tool.Ammo.Value=3
+    render()
+    assert(environment.shared.DersHood.GetDiagnostics().ObservedAmmoConsumed == 4)
+    tool=makeTool()
+    render()
+    assert(environment.shared.DersHood.GetDiagnostics().ObservedAmmoConsumed == 4)
+    unload()
+end)
+
+check("1000 flight speed loads, moves, clamps, and persists across runs", function()
+    localPlayer.Character=character(20)
+    fresh({ Version=1, Settings={ FlySpeed=1000 } })
+    assert(find("FlySpeedInput").Text == "1000")
+    find("FlyToggle").Activated:Fire()
+    inputService.keys.W=true
+    physics()
+    assert(math.abs(find("DersHoodFlyVelocity").VectorVelocity.Magnitude-1000) < 0.0001)
+    find("FlyFaster").Activated:Fire()
+    pressKey("PageUp")
+    assert(find("FlySpeedInput").Text == "1000" and saved().Settings.FlySpeed == 1000)
+    find("FlySpeedInput").Text="1000.1"
+    find("FlySpeedInput").FocusLost:Fire()
+    assert(find("FlySpeedInput").Text == "1000")
+    inputService.keys={}
+    unload()
+    run()
+    assert(find("FlySpeedInput").Text == "1000" and find("FlyToggle").Text == "Fly (F): OFF")
+    unload()
+end)
+
+print(string.format("%d tests passed", passed))

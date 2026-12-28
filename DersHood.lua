@@ -18,6 +18,7 @@ if shared.DersHood then
     shared.DersHood.Unload()
 end
 
+local MaxFlySpeed = 1000
 local Settings = {
     Enabled = true,
     ShowName = true,
@@ -83,7 +84,7 @@ local NumberLimits = {
     MaxDistance = {100, 25000},
     TextSize = {10, 24},
     AimRadius = {1, 2000},
-    FlySpeed = {10, 200},
+    FlySpeed = {10, MaxFlySpeed},
     FireIntervalMs = {20, 200},
 }
 if type(SavedState.Settings) == "table" then
@@ -618,7 +619,7 @@ local function createFlyModule(disableHotkeys)
     end
     
     function Controller.SetSpeed(value)
-        if Unloaded or type(value) ~= "number" or value ~= value or value < 10 or value > 200 then
+        if Unloaded or type(value) ~= "number" or value ~= value or value < 10 or value > MaxFlySpeed then
             return false
         end
         Speed = value
@@ -646,7 +647,7 @@ local function createFlyModule(disableHotkeys)
         if input.KeyCode == Enum.KeyCode.F then
             Controller.SetEnabled(not Active)
         elseif input.KeyCode == Enum.KeyCode.PageUp or input.KeyCode == Enum.KeyCode.PageDown then
-            Controller.SetSpeed(math.clamp(Speed + (input.KeyCode == Enum.KeyCode.PageUp and 10 or -10), 10, 200))
+            Controller.SetSpeed(math.clamp(Speed + (input.KeyCode == Enum.KeyCode.PageUp and 10 or -10), 10, MaxFlySpeed))
             print("[Ders Hood Fly] Speed " .. Speed)
         end
     end)
@@ -1225,7 +1226,7 @@ SpeedInput.TextSize = 14
 SpeedInput.Font = Enum.Font.GothamSemibold
 SpeedInput.ClearTextOnFocus = false
 SpeedInput.Text = tostring(Settings.FlySpeed)
-SpeedInput.PlaceholderText = "Fly speed: 10-200"
+SpeedInput.PlaceholderText = "Fly speed: 10-" .. MaxFlySpeed
 SpeedInput.Parent = Content
 Instance.new("UICorner", SpeedInput).CornerRadius = UDim.new(0, 4)
 outline(SpeedInput)
@@ -1570,7 +1571,7 @@ connect(SlowerButton.Activated, function()
     Flight.SetSpeed(math.max(10, Settings.FlySpeed - 10))
 end)
 connect(FasterButton.Activated, function()
-    Flight.SetSpeed(math.min(200, Settings.FlySpeed + 10))
+    Flight.SetSpeed(math.min(MaxFlySpeed, Settings.FlySpeed + 10))
 end)
 connect(SpeedInput.FocusLost, function()
     local value = tonumber(SpeedInput.Text)
@@ -1640,7 +1641,7 @@ connect(UserInputService.InputBegan, function(input, gameProcessed)
         for name, action in pairs(ToggleActions) do
             if Keybinds[name] == key then action(); return end
         end
-        if key == "PageUp" then Flight.SetSpeed(math.min(200, Settings.FlySpeed + 10)); return end
+        if key == "PageUp" then Flight.SetSpeed(math.min(MaxFlySpeed, Settings.FlySpeed + 10)); return end
         if key == "PageDown" then Flight.SetSpeed(math.max(10, Settings.FlySpeed - 10)); return end
     end
     if key and key == Keybinds.AimHold and Settings.Aimlock then
