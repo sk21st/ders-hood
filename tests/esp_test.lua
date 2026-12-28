@@ -4020,4 +4020,278 @@ check("failed void setup preserves existing flight and removes cloned flight res
     unload()
 end)
 
+check("void combat retreats after shot feedback before taking another angle", function()
+    setupWeapons()
+    enableCombatMove()
+    tool = makeTool()
+    pressT()
+    local model = localPlayer.Character
+    local proxy = model.lastClone
+    render()
+    local first = model.HumanoidRootPart.Position
+    Clock = Clock + 0.051
+    render()
+    assert(tool.activations == 1)
+    tool.Ammo.Value = 5
+    Clock = Clock + 0.016
+    render()
+    assert(model.HumanoidRootPart.Position.X == 10000, "Character stayed exposed after shot feedback")
+    assert(tool.activations == 1 and not tool.held and not proxy.destroyed)
+    assert(environment.workspace.CurrentCamera.CameraSubject == proxy.Humanoid)
+    local parked = model.HumanoidRootPart.Position
+    render()
+    assert(model.HumanoidRootPart.Position == parked and tool.activations == 1)
+    Clock = Clock + 0.051
+    render()
+    assert((model.HumanoidRootPart.Position - first).Magnitude > 2)
+    assert((model.HumanoidRootPart.Position - remotePlayer.Character.HumanoidRootPart.Position).Magnitude <= 12)
+    assert(tool.activations == 1)
+    Clock = Clock + 0.051
+    render()
+    assert(tool.activations == 2)
+    unload()
+end)
+
+local function beginVoidShot()
+    setupWeapons()
+    enableCombatMove()
+    local gun = makeTool()
+    pressT()
+    render()
+    Clock = Clock + 0.051
+    render()
+    assert(gun.activations == 1)
+    return gun, localPlayer.Character
+end
+
+check("void shot feedback keeps delayed aim valid without another firing attempt", function()
+    local gun, model = beginVoidShot()
+    local position = model.HumanoidRootPart.Position
+    remotePlayer.Character.Head.Position = vector(1, 3, 21)
+    Clock = Clock + 0.04
+    render(); render()
+    assert(gun.activations == 1 and model.HumanoidRootPart.Position == position)
+    assert(environment.shared.DersHood.GetDiagnostics().VoidShotPending)
+    assert(find("VoidToggle").Text == "Void (T): SHOT")
+    assert(positionRemote.OnClientInvoke("MOUSEPOS") == remotePlayer.Character.Head.Position)
+    Clock = Clock + 0.061
+    render()
+    local diagnostics = environment.shared.DersHood.GetDiagnostics()
+    assert(not diagnostics.VoidShotPending and diagnostics.Counters.ShotFeedbackTimeouts == 1)
+    assert(model.HumanoidRootPart.Position.X == 10000 and gun.activations == 1)
+    assert(diagnostics.LastVoidExposureMs >= 150 and diagnostics.LastVoidExposureMs < 160)
+    assert(positionRemote.OnClientInvoke("MOUSEPOS") == baselinePosition)
+    unload()
+end)
+
+check("void cooldown waits remain parked and do not send catch-up shots", function()
+    local gun, model = beginVoidShot()
+    gun.Ammo.Value = 5
+    render()
+    local parked = model.HumanoidRootPart.Position
+    model.BodyEffects = effects({ GunFiring = true })
+    Clock = Clock + 2
+    render(); render()
+    assert(model.HumanoidRootPart.Position == parked and gun.activations == 1)
+    model.BodyEffects = nil
+    render()
+    assert(model.HumanoidRootPart.Position.X ~= 10000 and gun.activations == 1)
+    Clock = Clock + 0.051
+    render()
+    assert(gun.activations == 2)
+    unload()
+end)
+
+check("an empty shot hands off directly to reload retreat with the same avatar", function()
+    local gun, model = beginVoidShot()
+    enableReloadRetreat()
+    local proxy = model.lastClone
+    gun.Ammo.Value = 0
+    render()
+    assert(#reloadRemote.requests == 1 and gun.activations == 1)
+    assert(model.HumanoidRootPart.Position.X == 10000 and not proxy.destroyed)
+    assert(find("VoidToggle").Text == "Void (T): RELOAD")
+    assert(not environment.shared.DersHood.GetDiagnostics().VoidShotPending)
+    unload()
+end)
+
+check("camera loss still lets an outstanding shot retreat on its deadline", function()
+    local gun, model = beginVoidShot()
+    environment.workspace.CurrentCamera = nil
+    Clock = Clock + 0.101
+    render()
+    assert(model.HumanoidRootPart.Position.X == 10000 and gun.activations == 1)
+    assert(not environment.shared.DersHood.GetDiagnostics().VoidShotPending)
+    resetCamera()
+    unload()
+end)
+
+check("opening a menu retires an outstanding shot before input processing pauses", function()
+    local gun, model = beginVoidShot()
+    guiService.MenuIsOpen = true
+    render()
+    assert(model.HumanoidRootPart.Position.X == 10000 and gun.activations == 1)
+    assert(not environment.shared.DersHood.GetDiagnostics().VoidShotPending)
+    guiService.MenuIsOpen = false
+    unload()
+end)
+
+check("a downed target cancels its outstanding shot and leaves the character parked", function()
+    local gun, model = beginVoidShot()
+    remotePlayer.Character.BodyEffects = effects({ ["K.O"] = true })
+    render()
+    assert(model.HumanoidRootPart.Position.X == 10000 and gun.activations == 1)
+    assert(find("AutoKillToggle").Text == "Auto Kill (test): OFF")
+    assert(not environment.shared.DersHood.GetDiagnostics().VoidShotPending)
+    unload()
+end)
+
+check("blocked void firing windows retreat and exhaust a bounded recovery budget", function()
+    setupWeapons()
+    enableCombatMove()
+    local gun = makeTool()
+    pressT()
+    environment.workspace.CurrentCamera.misaligned = true
+    for _ = 1, 10 do
+        render()
+        Clock = Clock + 0.201
+        render()
+        if find("AutoKillToggle").Text == "Auto Kill (test): OFF" then break end
+        assert(localPlayer.Character.HumanoidRootPart.Position.X == 10000)
+        Clock = Clock + 0.051
+    end
+    assert(gun.activations == 0 and find("AutoKillToggle").Text == "Auto Kill (test): OFF")
+    assert(environment.shared.DersHood.GetDiagnostics().Counters.RetreatAttempts == 8)
+    assert(find("AutoKillStatus").Text == "No clear firing angle; stopped")
+    unload()
+end)
+
+check("shot retreat failure stops further actions and preserves the current position", function()
+    local gun, model = beginVoidShot()
+    local position = model.HumanoidRootPart.Position
+    local pivotTo = model.PivotTo
+    model.PivotTo = function() error("Retreat rejected") end
+    gun.Ammo.Value = 5
+    assert(pcall(render))
+    assert(find("AutoKillToggle").Text == "Auto Kill (test): OFF")
+    assert(find("VoidToggle").Text == "Void (T): OFF")
+    assert(model.HumanoidRootPart.Position == position and model.lastClone.destroyed)
+    Clock = Clock + 1
+    render()
+    assert(gun.activations == 1 and not gun.held)
+    model.PivotTo = pivotTo
+    unload()
+end)
+
+check("void burst landing rejection does not fight the corrected position", function()
+    setupWeapons()
+    enableCombatMove()
+    local gun = makeTool()
+    pressT()
+    render()
+    local corrected = localPlayer.Character.HumanoidRootPart.Position + vector(0, 0, 8)
+    localPlayer.Character:PivotTo(frame(corrected))
+    Clock = Clock + 0.051
+    render()
+    assert(gun.activations == 0 and find("AutoKillToggle").Text == "Auto Kill (test): OFF")
+    assert((localPlayer.Character.HumanoidRootPart.Position - corrected).Magnitude < 0.0001)
+    assert(find("VoidToggle").Text == "Void (T): OFF")
+    unload()
+end)
+
+check("repeated unacknowledged void shots back off while distant and recover on ammo feedback", function()
+    local gun, model = beginVoidShot()
+    for shot = 1, 8 do
+        assert(gun.activations == shot)
+        Clock = Clock + 0.101
+        render()
+        assert(model.HumanoidRootPart.Position.X == 10000)
+        if shot < 8 then
+            Clock = Clock + 0.051
+            render()
+            Clock = Clock + 0.051
+            render()
+        end
+    end
+    Clock = Clock + 0.051
+    render()
+    assert(model.HumanoidRootPart.Position.X == 10000 and gun.activations == 8)
+    gun.Ammo.Value = 5
+    render()
+    assert(model.HumanoidRootPart.Position.X ~= 10000 and gun.activations == 8)
+    Clock = Clock + 0.051
+    render()
+    assert(gun.activations == 9)
+    unload()
+end)
+
+check("nearby recovery moves do not extend the same void exposure window", function()
+    setupWeapons()
+    enableCombatMove()
+    local gun = makeTool()
+    pressT()
+    render()
+    environment.workspace.CurrentCamera.misaligned = true
+    Clock = Clock + 0.051
+    render()
+    Clock = Clock + 0.051
+    render()
+    assert(environment.shared.DersHood.GetDiagnostics().Counters.RepositionAttempts == 1)
+    Clock = Clock + 0.099
+    render()
+    assert(localPlayer.Character.HumanoidRootPart.Position.X == 10000 and gun.activations == 0)
+    assert(environment.shared.DersHood.GetDiagnostics().LastVoidExposureMs >= 200)
+    unload()
+end)
+
+check("outstanding shot corrections stop the cycle without a return teleport", function()
+    local gun, model = beginVoidShot()
+    local corrected = model.HumanoidRootPart.Position + vector(100, 0, 0)
+    model:PivotTo(frame(corrected))
+    render()
+    assert((model.HumanoidRootPart.Position - corrected).Magnitude < 0.0001)
+    assert(find("AutoKillToggle").Text == "Auto Kill (test): OFF")
+    assert(find("VoidToggle").Text == "Void (T): OFF")
+    assert(gun.activations == 1 and not gun.held and model.lastClone.destroyed)
+    assert(environment.shared.DersHood.GetDiagnostics().Counters.RetreatAttempts == 0)
+    unload()
+end)
+
+check("proxy flight stays independent throughout repeated void shot retreats", function()
+    local gun, model = beginVoidShot()
+    pressKey("F")
+    local proxy = model.lastClone
+    local velocity = find("DersHoodFlyVelocity")
+    gun.Ammo.Value = 5
+    render()
+    assert(velocity.Parent == proxy.HumanoidRootPart and not velocity.destroyed)
+    assert(find("FlyToggle").Text == "Fly (F): ON")
+    Clock = Clock + 0.051
+    render()
+    Clock = Clock + 0.051
+    render()
+    assert(gun.activations == 2 and not proxy.destroyed)
+    assert(find("FlyToggle").Text == "Fly (F): ON")
+    unload()
+    assert(velocity.destroyed)
+end)
+
+check("an immediate reload completion cannot erase the shot retreat gap", function()
+    local gun, model = beginVoidShot()
+    enableReloadRetreat()
+    gun.Ammo.Value = 0
+    render()
+    gun.Ammo.Value = 6
+    Clock = Clock + 0.002
+    render()
+    assert(model.HumanoidRootPart.Position.X == 10000 and gun.activations == 1)
+    Clock = Clock + 0.051
+    render()
+    assert(model.HumanoidRootPart.Position.X ~= 10000 and gun.activations == 1)
+    Clock = Clock + 0.051
+    render()
+    assert(gun.activations == 2)
+    unload()
+end)
+
 print(string.format("%d tests passed", passed))

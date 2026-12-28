@@ -201,6 +201,7 @@ local ApproachCheckAt = 0
 local ApproachPosition = nil
 local CombatMovement = { Index = 0, NextAt = 0, ShotsSinceMove = 0, FiredOnce = false,
     Recover = false, RecoveryAttempts = 0, Interval = 0.1, LandingDelay = 0.05, Issue = "" }
+local VoidCombat = { FeedbackWindow = 0.1, MaxExposure = 0.2, MinRetreat = 0.05 }
 local AutoAimPart = nil
 local AimPartHoldUntil = 0
 local CombatProgress = {}
@@ -225,7 +226,8 @@ local BindingPickActions = {}
 local CapturingBinding = nil
 local refreshVoidLabel
 local RuntimeCounts = { AimReplies = 0, PositionReplies = 0, ShotAttempts = 0, ReloadAttempts = 0, EquipAttempts = 0, ApproachAttempts = 0,
-    ManualShotAttempts = 0, ManualReloadRequests = 0, RepositionAttempts = 0 }
+    ManualShotAttempts = 0, ManualReloadRequests = 0, RepositionAttempts = 0,
+    RetreatAttempts = 0, ShotFeedbackTimeouts = 0 }
 local ToggleRefresh = {}
 
 local function releaseGun()
@@ -1393,7 +1395,8 @@ connect(HideKeyRow.Activated, ToggleActions.ToggleUI)
 local AimKeyRow = createButton("AimHoldBindingRow", "Hold to aim", 524)
 addBindingPicker("AimHold", AimKeyRow, 524)
 refreshVoidLabel = function()
-    local phase = VoidState and (ReloadRetreat.Active and "RELOAD" or (VoidState.CombatPosition and "COMBAT" or "ON")) or "OFF"
+    local phase = VoidState and (ReloadRetreat.Active and "RELOAD" or (VoidState.PendingShot and "SHOT"
+        or (VoidState.CombatPosition and "COMBAT" or (VoidState.RetreatUntil and "RETREAT" or "ON")))) or "OFF"
     VoidButton.Text = "Void (" .. bindingText("Void") .. "): " .. phase
     buttonColors(VoidButton, VoidState and Accent or Theme.Surface, VoidState and Theme.Background or Theme.Text)
 end
@@ -1524,6 +1527,11 @@ function VoidRuntime.Check(state)
     end
 end
 function VoidRuntime.Park(state)
+    state.PendingShot, state.CombatDeadline, state.RetreatUntil = nil, nil, nil
+    if state.CombatStartedAt then
+        state.LastExposureMs = math.max(0, os.clock() - state.CombatStartedAt) * 1000
+        state.CombatStartedAt = nil
+    end
     if not state.CombatPosition then return true end
     local ok, message = pcall(function()
         state.Character:PivotTo(CFrame.new(state.Pivot.Position + VoidRuntime.Offset) * state.Pivot.Rotation)
@@ -1992,8 +2000,8 @@ function ReloadRetreat.Finish()
     local active = ReloadRetreat.Active
     if not active then return end
     ReloadRetreat.Active = nil
-    NextApproachAt = 0
     if active.Owned and VoidState == active.Void then setVoid(false) end
+    if not VoidState or not Settings.CombatMove then NextApproachAt = 0 end
     refreshVoidLabel()
 end
 
@@ -2179,6 +2187,66 @@ local function chooseCombatPosition(character, target, targetRoot, root)
     CombatMovement.Issue = "No clear nearby position"
 end
 
+function VoidCombat.Retreat(state, now, message)
+    RuntimeCounts.RetreatAttempts = RuntimeCounts.RetreatAttempts + 1
+    if not VoidRuntime.Park(state) then
+        stopAutoKill("Shot retreat failed; stopped", VoidRuntime.LastIssue)
+        setVoid(false, false)
+        return
+    end
+    NextApproachAt = math.max(NextApproachAt, NextShotAt, now + VoidCombat.MinRetreat)
+    state.RetreatUntil = NextApproachAt
+    AutoAimScreenReady = false
+    AutoStatus.Text = message
+    refreshVoidLabel()
+end
+
+function VoidCombat.Update(state, now)
+    local pending = state.PendingShot
+    if pending then
+        local selected = resolveAutoKillTarget()
+        local humanoid = pending.Target:FindFirstChildOfClass("Humanoid")
+        local targetReady = selected and selected.Character == pending.Target and pending.Target.Parent
+            and humanoid and humanoid.Health > 0 and not targetUnavailable(pending.Target)
+            and not pending.Target:FindFirstChildOfClass("ForceField")
+        local ammo = ammoValue(pending.Gun, "Ammo")
+        observeCombatAmmo(pending.Gun, ammo)
+        local reloading = (ammo ~= nil and ammo <= 0) or characterFlag(state.Character, "Reload")
+        local controlsActive = VoidWindowActive and not CapturingBinding
+            and not UserInputService:GetFocusedTextBox() and not GuiService.MenuIsOpen
+        local keepWaiting = Settings.AutoKill and Settings.CombatMove and targetReady and controlsActive
+            and pending.Gun.Parent == state.Character and not reloading
+            and not targetUnavailable(state.Character) and not characterFlag(state.Character, "Cuff")
+            and not characterFlag(state.Character, "Attacking")
+        if keepWaiting and ammo == pending.Ammo and now < pending.Deadline then
+            -- Delayed weapon callbacks still need the nearby, selected aim point.
+            lockAutoKillCamera()
+            if next(WeaponAimBindings) then installWeaponAim() end
+            AutoStatus.Text = "Waiting for shot feedback before retreat"
+            return true
+        end
+        if keepWaiting and ammo == pending.Ammo and now >= pending.Deadline then
+            RuntimeCounts.ShotFeedbackTimeouts = RuntimeCounts.ShotFeedbackTimeouts + 1
+        end
+        VoidCombat.Retreat(state, now, "Shot window ended; retreating")
+        return not reloading and targetReady and Settings.AutoKill
+    end
+    if state.CombatDeadline and not Settings.CombatMove then
+        VoidCombat.Retreat(state, now, "Combat movement stopped; retreating")
+        return true
+    end
+    if state.CombatDeadline and now >= state.CombatDeadline then
+        CombatMovement.Recover = true
+        CombatMovement.RecoveryAttempts = CombatMovement.RecoveryAttempts + 1
+        local exhausted = CombatMovement.RecoveryAttempts >= #CombatOffsets
+        local message = exhausted and "No clear firing angle; stopped" or "Firing window expired; retreating"
+        if exhausted then stopAutoKill(message) end
+        VoidCombat.Retreat(state, now, message)
+        return true
+    end
+    return false
+end
+
 local function updateAutoKill(character)
     if targetUnavailable(character) or characterFlag(character, "Cuff") or characterFlag(character, "Attacking") then
         AutoStatus.Text = "Your character is blocked from combat"
@@ -2288,6 +2356,15 @@ local function updateAutoKill(character)
     elseif not gun.Enabled then
         weaponPause = "Gun not ready"
     end
+    if VoidState and Settings.CombatMove and not VoidState.CombatPosition then
+        if weaponPause then AutoStatus.Text = weaponPause; return end
+        local feedback = ShotFeedback[gun]
+        local probeAt = feedback and feedback.Ammo == ammo and feedback.NextProbe or 0
+        if now < math.max(NextApproachAt, NextShotAt, probeAt) then
+            AutoStatus.Text = "Waiting in void for next firing window"
+            return
+        end
+    end
     if weaponPause and not Settings.CombatMove then AutoStatus.Text = weaponPause; return end
     local root = character:FindFirstChild("HumanoidRootPart")
     if not root or not root:IsA("BasePart") or root.Anchored then
@@ -2357,6 +2434,11 @@ local function updateAutoKill(character)
             ApproachPosition = destination.Position
             if VoidState then
                 VoidState.CombatPosition = root.Position
+                VoidState.RetreatUntil = nil
+                if Settings.CombatMove and not VoidState.CombatStartedAt then
+                    VoidState.CombatStartedAt = now
+                    VoidState.CombatDeadline = now + VoidCombat.MaxExposure
+                end
                 refreshVoidLabel()
             end
             ApproachTarget = targetCharacter
@@ -2413,6 +2495,11 @@ local function updateAutoKill(character)
             return
         end
         AutoStatus.Text = "Firing at " .. target.Name .. " (" .. aimMode .. ")"
+        if VoidState and Settings.CombatMove then
+            VoidState.PendingShot = { Gun = gun, Ammo = ammo, Target = targetCharacter,
+                Deadline = math.min(now + VoidCombat.FeedbackWindow, VoidState.CombatDeadline or math.huge) }
+            refreshVoidLabel()
+        end
     end
 end
 
@@ -2447,11 +2534,13 @@ RunService:BindToRenderStep(AimStepName, Enum.RenderPriority.Camera.Value + 1, f
                 warn("[Ders Hood] Void: " .. reason)
                 return
             end
+            local waitingForRetreat = VoidCombat.Update(VoidState, os.clock())
+            if not VoidState then return end
             local retreating = ReloadRetreat.Update(character)
             if not VoidState then return end
             if not Camera then return end
             updateVoid(dt)
-            if retreating then return end
+            if retreating or waitingForRetreat then return end
             if Settings.AutoKill and not CapturingBinding and VoidWindowActive
                 and not UserInputService:GetFocusedTextBox() and not GuiService.MenuIsOpen then
                 updateAutoKill(character)
@@ -2534,6 +2623,10 @@ function RuntimeDiagnostics.Snapshot()
         CombatMove = Settings.CombatMove,
         CombatMoveIssue = CombatMovement.Issue,
         CombatPositionIndex = CombatMovement.Index,
+        VoidShotPending = VoidState ~= nil and VoidState.PendingShot ~= nil,
+        VoidExposureMs = VoidState and VoidState.CombatStartedAt
+            and math.max(0, os.clock() - VoidState.CombatStartedAt) * 1000 or 0,
+        LastVoidExposureMs = VoidState and VoidState.LastExposureMs or 0,
         RecoveringAim = Settings.AutoKill and Settings.CombatMove and CombatMovement.Recover,
         RecoveryAttempts = CombatMovement.RecoveryAttempts,
         FireIntervalMs = Settings.FireIntervalMs,

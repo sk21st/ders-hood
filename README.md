@@ -95,9 +95,10 @@ The controls below describe these defaults; assigned keys replace them.
 - **Combat Move** defaults ON, with F8 as its configurable binding. Auto Kill
   cycles between eight nearby offsets around the selected player, with a
   100 ms minimum interval between moves. It skips offsets blocked by three
-  height-sampled rays and pauses if no initial position is clear. Movement can
-  continue during firing cooldowns after the first shot, while reload retreat
-  takes priority. Movement does not establish invulnerability or prevent hits.
+  height-sampled rays and pauses if no initial position is clear. Outside void,
+  movement can continue during firing cooldowns after the first shot. With void
+  enabled, it instead uses the shot/retreat cycle below. Reload retreat takes
+  priority. Movement does not establish invulnerability or prevent hits.
   If the first angle has an obstructed shot or cannot align the crosshair,
   recovery moves can start before the first shot. Eight unsuccessful recovery
   moves stop Auto Kill with `No clear firing angle; stopped` instead of cycling
@@ -137,7 +138,9 @@ The controls below describe these defaults; assigned keys replace them.
   during the existing combat phase. Corrections stop both void and flight.
   Auto Kill can run with void enabled. The local avatar/camera remain, while
   the real character approaches the target to shoot. The button reads
-  **COMBAT** during this phase. The real character may be visible and vulnerable
+  **COMBAT** during approach, **SHOT** while awaiting shot feedback, and
+  **RETREAT** between firing windows when Combat Move is ON.
+  The real character may be visible and vulnerable
   to other players; this is not shooting from the distant parking position.
   When Auto Kill stops or the target goes down, the real character parks again
   and the button returns to **ON**. Void starts off on every run; unload returns
@@ -154,6 +157,20 @@ The controls below describe these defaults; assigned keys replace them.
   or prevent server corrections.
 - **Unload**, or End, removes the UI, drawings, flight constraints, input
   listeners, and render callbacks.
+
+With **Void + Combat Move + Auto Kill** enabled, each firing window approaches
+from a clear offset, confirms the landing for 50 ms, checks line of sight and
+crosshair alignment, and makes one normal Tool activation attempt. The selected
+aim stays available for delayed callbacks until ammo changes or a 100 ms feedback
+window ends. The character then parks again before the next approach, using a
+different clear offset. Cooldowns and shot-confirmation backoff are spent parked.
+There is at least a 50 ms retreat gap, and approaches retain their 100 ms minimum
+interval. These waits and the gun's own timing limit the actual cycle rate.
+An unproductive exposure window expires after 200 ms; nearby recovery moves do
+not extend it. Eight failed recoveries stop the run. Timers are checked on render
+updates, so frame stalls can extend elapsed exposure. Fly still moves the local
+avatar independently. Turning Combat Move OFF restores the earlier void combat
+behavior. These local checks do not guarantee invisibility, hits, or damage.
 
 Auto Kill initially moves the character model about six studs from the target.
 With Combat Move OFF it uses the original position behind the player.
@@ -184,9 +201,10 @@ RemoteFunction handles `Aim` and `MOUSEPOS`, and MainRemotes.InvokeServer handle
 provide the selected target's position/direction through these callbacks.
 Original handlers still run, preserving animations and unrelated actions;
 normal aiming resumes when Auto Kill stops, and unload restores the handlers.
-The selected part remains available during weapon cooldowns, reloads, and shot
-feedback waits, so delayed server aim requests retain their target. Current
-position and character-state checks still apply to each callback response.
+While the character remains nearby, the selected part stays available during
+weapon cooldowns, reloads, and shot feedback waits. Parking clears this aim;
+callbacks then use their original handlers. Current position and character-state
+checks still apply to each callback response.
 
 Preserving existing callbacks requires the executor's `getcallbackvalue` API.
 The mouse-index interception path has been removed. The script does not install
@@ -295,6 +313,9 @@ weapon/ammo state, active aim callbacks, action counters, and the current status
 transforms, callback reads, and camera solves for comparing local runs.
 `ReloadRetreatActive` and `ReloadRetreatIssue` report reload retreat progress;
 `VoidPhase` is `reload` while it is active.
+`VoidShotPending`, `VoidExposureMs`, and `LastVoidExposureMs` report the local
+shot window and elapsed exposure. `Counters.RetreatAttempts` and
+`Counters.ShotFeedbackTimeouts` count retreats and missing-feedback timeouts.
 `AimPart`, `ObservedTargetHealth`, `ObservedHealthLoss`, `ObservedAmmoConsumed`,
 and `ObservedTargetDowned` distinguish aiming, attempts, ammo changes, and target
 state. Health loss may come from any attacker; these observations do not prove

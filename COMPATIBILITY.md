@@ -101,6 +101,21 @@ automation instead of repeatedly overriding the server's position correction.
 Diagnostics include `CombatMove`, `CombatMoveIssue`, `CombatPositionIndex`, and
 `Counters.RepositionAttempts`. No unhittable state has been established.
 
+With Void and Combat Move both enabled, Auto Kill makes one Tool activation
+attempt per firing window, then retreats after ammo feedback or a 100 ms timeout.
+Aim callbacks remain current during that feedback wait and revert to their
+original behavior while parked. A 200 ms exposure deadline spans nearby
+recovery moves; it is checked on the next render update, rather than guaranteed
+in real time during a frame stall. Retreat gaps last at least 50 ms, approaches
+retain the 100 ms minimum interval, and weapon cooldowns and confirmation
+backoff are spent distant from the target. Reload retreat reuses the same avatar.
+These timings are local scheduling bounds, not guarantees about replication,
+visibility, server hits, damage, or immunity. Mock tests cover sequencing,
+timeouts, delayed aim, backoff, corrections, reload, cleanup, and concurrent
+proxy flight. No live server test was available.
+Diagnostics expose `VoidShotPending`, `VoidExposureMs`, `LastVoidExposureMs`,
+`Counters.RetreatAttempts`, and `Counters.ShotFeedbackTimeouts`.
+
 Blocked or unaligned first-shot positions can trigger recovery movement even
 before the first firing attempt. Eight failed recovery moves stop the run.
 `RecoveringAim`, `RecoveryAttempts`, and `FireIntervalMs` report this state and
