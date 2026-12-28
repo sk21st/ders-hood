@@ -89,7 +89,7 @@ local function character(z)
     local function part(y)
         return {
             Position = vector(0, y, z), CFrame = frame(0, y, z), Size = vector(2, 2, 1),
-            Parent = model, Anchored = false, AssemblyMass = 10,
+            Parent = model, Anchored = false, CanCollide = y > 0, AssemblyMass = 10,
             IsA = function(_, kind) return kind == "BasePart" end,
         }
     end
@@ -97,7 +97,8 @@ local function character(z)
     model.Head.Name = "Head"
     model.HumanoidRootPart = part(0)
     model.HumanoidRootPart.Name = "HumanoidRootPart"
-    model.Humanoid = { Health = 100, Parent = model, AutoRotate = true, PlatformStand = false }
+    model.Humanoid = { Health = 100, Parent = model, AutoRotate = true, PlatformStand = false,
+        WalkSpeed = 16, JumpPower = 50, JumpHeight = 7.2, UseJumpPower = true, MaxSlopeAngle = 89 }
     function model.Humanoid:ChangeState(state) self.state = state end
     function model.Humanoid:EquipTool(tool)
         self.equipCalls = (self.equipCalls or 0) + 1
@@ -114,20 +115,29 @@ local function character(z)
     function model:GetBoundingBox() return self.HumanoidRootPart.CFrame, vector(4, 6, 2) end
     function model:GetPivot() return self.HumanoidRootPart.CFrame end
     function model:Clone()
-        local proxy = { children = {} }
-        proxy.Humanoid = { Parent = proxy }
+        local proxy = character(z)
+        proxy.children = {}
         proxy.pivot = self:GetPivot()
         function proxy:GetPivot() return self.pivot end
         function proxy:PivotTo(value) self.pivot = value end
         function proxy:FindFirstChildOfClass(name) return self[name] end
+        function proxy.Humanoid:Move(direction, relativeToCamera)
+            self.MoveDirection = direction
+            self.relativeToCamera = relativeToCamera
+            -- Stand in for engine walking; physics/collision behavior needs Studio.
+            proxy.pivot = frame(proxy.pivot.Position + direction * self.WalkSpeed / 60)
+            proxy.HumanoidRootPart.Position = proxy.pivot.Position
+        end
         for _, kind in ipairs({ "LuaSourceContainer", "Tool", "BasePart" }) do
-            local object = { kind = kind }
+            local object = kind == "BasePart" and proxy.HumanoidRootPart or { kind = kind }
+            object.kind = kind
             function object:IsA(value) return self.kind == value end
             function object:Destroy() self.destroyed = true end
             table.insert(proxy.children, object)
         end
+        table.insert(proxy.children, proxy.Head)
         function proxy:GetDescendants() return self.children end
-        function proxy:Destroy() self.destroyed = true end
+        function proxy:Destroy() self.destroyed = true; self.Parent = nil end
         self.lastClone = proxy
         return proxy
     end
@@ -1655,7 +1665,9 @@ check("T moves the character away and keeps a local avatar with the original vie
     assert(model.Archivable == false)
     assert(model.lastClone.Parent == environment.workspace)
     assert(model.lastClone.children[1].destroyed and model.lastClone.children[2].destroyed)
-    assert(model.lastClone.children[3].Anchored and model.lastClone.children[3].CanCollide == false)
+    assert(not model.lastClone.children[3].Anchored)
+    assert(model.lastClone.Head.CanCollide and not model.lastClone.HumanoidRootPart.CanCollide)
+    assert(model.lastClone.Humanoid.PlatformStand == false)
     assert(environment.workspace.CurrentCamera.CFrame == originalCamera)
     assert(environment.workspace.CurrentCamera.CameraType == "Custom")
     assert(environment.workspace.CurrentCamera.CameraSubject == model.lastClone.Humanoid)
@@ -1872,11 +1884,10 @@ check("typing pauses void movement and diagonal movement is normalized", functio
 end)
 check("void jumping affects only the local copy", function()
     local model = localPlayer.Character
-    local before = model.lastClone:GetPivot().Position
     local parked = model.HumanoidRootPart.Position
     inputService.keys.Space = true
     render()
-    assert(model.lastClone:GetPivot().Position.Y > before.Y)
+    assert(model.lastClone.Humanoid.Jump == true)
     assert(model.HumanoidRootPart.Position == parked)
     inputService.keys = {}
 end)
@@ -3814,6 +3825,198 @@ check("disabling Auto Kill ends its reload retreat without waiting for ammo", fu
     render()
     assert(proxy.destroyed and not environment.shared.DersHood.GetDiagnostics().ReloadRetreatActive)
     assert(find("VoidToggle").Text=="Void (T): OFF")
+    unload()
+end)
+
+check("flight can start inside void without returning the real character", function()
+    localPlayer.Character = character(20)
+    fresh()
+    pressT()
+    local model = localPlayer.Character
+    local proxy = model.lastClone
+    local parked = model.HumanoidRootPart.Position
+    pressKey("F")
+    assert(find("VoidToggle").Text == "Void (T): ON", "Flight switched void off")
+    assert(find("FlyToggle").Text == "Fly (F): ON")
+    assert(find("DersHoodFlyVelocity").Parent == proxy.HumanoidRootPart)
+    assert(model.HumanoidRootPart.Position == parked and not proxy.destroyed)
+    assert(environment.workspace.CurrentCamera.CameraSubject == proxy.Humanoid)
+    inputService.keys = { W = true, D = true, Space = true }
+    physics()
+    local velocity = find("DersHoodFlyVelocity")
+    assert(math.abs(velocity.VectorVelocity.Magnitude - 50) < 0.0001)
+    assert(velocity.VectorVelocity.Y > 0 and velocity.VectorVelocity.Z < 0)
+    inputService.keys = { LeftControl = true }
+    physics()
+    assert(velocity.VectorVelocity.Y == -50)
+    pressKey("F")
+    assert(velocity.destroyed and find("VoidToggle").Text == "Void (T): ON")
+    assert(not proxy.Humanoid.PlatformStand and proxy.Humanoid.AutoRotate)
+    inputService.keys = { W = true }
+    render()
+    assert(proxy.Humanoid.MoveDirection.Z < 0 and model.HumanoidRootPart.Position == parked)
+    inputService.keys = {}
+    unload()
+end)
+
+check("entering and leaving void transfers active flight to the current avatar", function()
+    localPlayer.Character = character(20)
+    fresh()
+    pressKey("F")
+    local oldVelocity = find("DersHoodFlyVelocity")
+    pressT()
+    local model = localPlayer.Character
+    local proxy = model.lastClone
+    assert(oldVelocity.destroyed and find("FlyToggle").Text == "Fly (F): ON")
+    assert(find("DersHoodFlyVelocity").Parent == proxy.HumanoidRootPart)
+    assert(not model.Humanoid.PlatformStand and not proxy.HumanoidRootPart.Anchored)
+    proxy:PivotTo(frame(4, 12, 30))
+    pressT()
+    assert(proxy.destroyed and find("FlyToggle").Text == "Fly (F): ON")
+    assert(find("DersHoodFlyVelocity").Parent == model.HumanoidRootPart)
+    assert(model.HumanoidRootPart.Position.Y == 12)
+    assert(environment.workspace.CurrentCamera.CameraSubject == model.Humanoid)
+    unload()
+    assert(not model.Humanoid.PlatformStand and model.Humanoid.AutoRotate)
+end)
+
+check("void walking follows native speed and jump settings without a fixed floor", function()
+    localPlayer.Character = character(20)
+    fresh()
+    pressT()
+    local model = localPlayer.Character
+    local humanoid = model.Humanoid
+    local proxy = model.lastClone
+    humanoid.WalkSpeed, humanoid.UseJumpPower = 24, false
+    humanoid.JumpHeight, humanoid.JumpPower, humanoid.MaxSlopeAngle = 9, 60, 45
+    humanoid.MoveDirection, humanoid.Jump = vector(0.25, 0, 0), true
+    proxy:PivotTo(frame(0, -12, 20))
+    render()
+    assert(proxy.Humanoid.WalkSpeed == 24 and proxy.Humanoid.UseJumpPower == false)
+    assert(proxy.Humanoid.JumpHeight == 9 and proxy.Humanoid.JumpPower == 60)
+    assert(proxy.Humanoid.MaxSlopeAngle == 45 and proxy.Humanoid.Jump)
+    assert(proxy.Humanoid.MoveDirection.X == 0.25 and not proxy.Humanoid.relativeToCamera)
+    assert(proxy:GetPivot().Position.Y == -12, "Movement clamped to the old artificial floor")
+    inputService.focusedTextBox = {}
+    render()
+    assert(proxy.Humanoid.MoveDirection.Magnitude == 0 and not proxy.Humanoid.Jump)
+    inputService.focusedTextBox = nil
+    unload()
+end)
+
+check("void shift lock faces the camera and ordinary walking restores auto rotation", function()
+    localPlayer.Character = character(20)
+    fresh()
+    pressT()
+    local proxy = localPlayer.Character.lastClone
+    inputService.MouseBehavior = "LockCenter"
+    local view = environment.workspace.CurrentCamera.CFrame
+    render()
+    assert(not proxy.Humanoid.AutoRotate)
+    assert(proxy.HumanoidRootPart.CFrame.AimedAt ~= nil)
+    assert(environment.workspace.CurrentCamera.CFrame == view)
+    inputService.MouseBehavior = "Default"
+    render()
+    assert(proxy.Humanoid.AutoRotate)
+    unload()
+end)
+
+check("void flight pauses for menus and binding capture and stops on focus loss", function()
+    localPlayer.Character = character(20)
+    fresh()
+    pressT()
+    pressKey("F")
+    local proxy = localPlayer.Character.lastClone
+    inputService.keys = { W = true }
+    guiService.MenuIsOpen = true
+    physics()
+    assert(find("DersHoodFlyVelocity").VectorVelocity.Magnitude == 0)
+    guiService.MenuIsOpen = false
+    find("VoidKeybind").Activated:Fire()
+    physics()
+    assert(find("DersHoodFlyVelocity").VectorVelocity.Magnitude == 0)
+    pressKey("Escape")
+    physics()
+    assert(find("DersHoodFlyVelocity").VectorVelocity.Magnitude == 50)
+    inputService.WindowFocusReleased:Fire()
+    assert(find("FlyToggle").Text == "Fly (F): OFF" and not proxy.destroyed)
+    inputService.keys = {}
+    inputService.WindowFocused:Fire()
+    unload()
+end)
+
+check("a void position correction stops proxy flight without moving the real character", function()
+    localPlayer.Character = character(20)
+    fresh()
+    pressT()
+    pressKey("F")
+    local model = localPlayer.Character
+    local velocity = find("DersHoodFlyVelocity")
+    model:PivotTo(frame(3, 0, 20))
+    render()
+    assert(velocity.destroyed and model.lastClone.destroyed)
+    assert(find("FlyToggle").Text == "Fly (F): OFF")
+    assert(find("VoidToggle").Text == "Void (T): OFF")
+    assert(model.HumanoidRootPart.Position.X == 3 and not model.Humanoid.PlatformStand)
+    unload()
+end)
+
+check("void ends cleanly when the proxy root disappears or its Humanoid dies", function()
+    for _, failure in ipairs({ "root", "health" }) do
+        localPlayer.Character = character(20)
+        fresh()
+        pressT()
+        pressKey("F")
+        local proxy = localPlayer.Character.lastClone
+        if failure == "root" then proxy.HumanoidRootPart.Parent = nil else proxy.Humanoid.Health = 0 end
+        render()
+        assert(proxy.destroyed and find("VoidToggle").Text == "Void (T): OFF")
+        assert(find("DersHoodFlyVelocity").Parent == localPlayer.Character.HumanoidRootPart)
+        unload()
+    end
+end)
+
+check("void proxy flight survives real-character combat approaches", function()
+    setupWeapons()
+    tool = makeTool()
+    pressT()
+    pressKey("F")
+    local proxy = localPlayer.Character.lastClone
+    render()
+    assert(find("VoidToggle").Text == "Void (T): COMBAT")
+    assert(find("FlyToggle").Text == "Fly (F): ON")
+    assert(find("DersHoodFlyVelocity").Parent == proxy.HumanoidRootPart)
+    physics()
+    unload()
+end)
+
+check("failed void setup preserves existing flight and removes cloned flight resources", function()
+    localPlayer.Character = character(20)
+    fresh()
+    pressKey("F")
+    local model = localPlayer.Character
+    local clone = model.Clone
+    model.Clone = function(self)
+        local proxy = clone(self)
+        proxy.HumanoidRootPart = nil
+        return proxy
+    end
+    pressT()
+    assert(model.lastClone.destroyed and find("VoidToggle").Text == "Void (T): OFF")
+    assert(find("FlyToggle").Text == "Fly (F): ON")
+    assert(find("DersHoodFlyVelocity").Parent == model.HumanoidRootPart)
+    model.Clone = function(self)
+        local proxy = clone(self)
+        for _, name in ipairs({ "DersHoodFlyAttachment", "DersHoodFlyVelocity", "DersHoodFlyOrientation" }) do
+            local object = { Name = name, IsA = function() return false end }
+            function object:Destroy() self.destroyed = true end
+            table.insert(proxy.children, object)
+        end
+        return proxy
+    end
+    pressT()
+    for index = 5, 7 do assert(model.lastClone.children[index].destroyed) end
+    assert(find("FlyToggle").Text == "Fly (F): ON")
     unload()
 end)
 

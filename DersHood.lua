@@ -612,8 +612,8 @@ local function selectAimTarget()
     return target
 end
 
--- Embedded from Fly.lua to keep this script self-contained.
-local function createFlyModule(disableHotkeys)
+-- Embedded flight core; the character provider also supports the local void avatar.
+local function createFlyModule(disableHotkeys, getCharacter)
     -- Standalone Ders Hood flight test. Starts OFF. No Drawing API required.
     -- F: toggle | WASD: camera-relative move | Space/Ctrl: up/down
     -- PageUp/PageDown: speed +/-10 | End: unload
@@ -667,7 +667,7 @@ local function createFlyModule(disableHotkeys)
     end
     
     local function start()
-        local character = Player.Character
+        local character = getCharacter and getCharacter() or Player.Character
         local humanoid = character and character:FindFirstChildOfClass("Humanoid")
         local root = character and character:FindFirstChild("HumanoidRootPart")
         if not humanoid or humanoid.Health <= 0 or not root or not root:IsA("BasePart") or root.Anchored then
@@ -759,7 +759,7 @@ local function createFlyModule(disableHotkeys)
     connect(RunService.PreSimulation, function()
         if not Active then return end
         if not Root.Parent or not Humanoid.Parent or Humanoid.Health <= 0
-            or Player.Character ~= Humanoid.Parent then
+            or (getCharacter and getCharacter() or Player.Character) ~= Humanoid.Parent then
             stop()
             return
         end
@@ -776,7 +776,7 @@ local function createFlyModule(disableHotkeys)
         Velocity.MaxForce = mass * (workspace.Gravity + 250)
         Orientation.MaxTorque = mass * 10000
         local camera = workspace.CurrentCamera
-        if not camera or Input:GetFocusedTextBox() then
+        if not camera or Input:GetFocusedTextBox() or (Controller.CanMove and not Controller.CanMove()) then
             Velocity.VectorVelocity = Vector3.zero
             return
         end
@@ -1296,7 +1296,7 @@ local function createToggle(key, label, y)
             ApproachTarget = nil
             NextApproachAt = 0
             ApproachPending = false
-            if Settings.AutoKill then Flight.SetEnabled(false) end
+            if Settings.AutoKill and not VoidState then Flight.SetEnabled(false) end
         end
         -- Apply OFF immediately, even when the game has paused frame updates.
         for _, entry in pairs(Entries) do
@@ -1457,10 +1457,14 @@ WeaponStatus.TextSize = 11
 WeaponStatus.TextWrapped = true
 WeaponStatus.Parent = Content
 
-Flight = createFlyModule(true)
+Flight = createFlyModule(true, function()
+    return VoidState and VoidState.Proxy or LocalPlayer.Character
+end)
+Flight.CanMove = function()
+    return VoidWindowActive and not CapturingBinding and not GuiService.MenuIsOpen
+end
 Flight.SetSpeed(Settings.FlySpeed)
 Flight.OnChanged = function(active, speed)
-    if active and VoidState then setVoid(false) end
     Settings.Fly = active
     Settings.FlySpeed = speed
     SpeedInput.Text = tostring(speed)
@@ -1510,7 +1514,9 @@ function VoidRuntime.Check(state)
     if (state.Root.Position - (state.CombatPosition or state.ParkedPosition)).Magnitude > VoidRuntime.MaxDrift then
         return "Real character moved; void stopped", false
     end
-    if not state.Proxy.Parent or not state.Proxy:FindFirstChildOfClass("Humanoid") then
+    local proxyHumanoid = state.Proxy:FindFirstChildOfClass("Humanoid")
+    if not state.Proxy.Parent or not proxyHumanoid or proxyHumanoid.Health <= 0
+        or not state.ProxyRoot.Parent or state.Proxy:FindFirstChild("HumanoidRootPart") ~= state.ProxyRoot then
         return "Local avatar unavailable", true
     end
     if not state.Hover.Parent or not state.Attachment.Parent then
@@ -1541,12 +1547,15 @@ setVoid = function(enabled, returnCharacter)
     if not enabled then
         if not VoidState then return end
         local state = VoidState
+        local resumeFlight = Settings.Fly and returnCharacter ~= false and not Unloaded
+        Flight.SetEnabled(false)
         VoidState = nil
         if ReloadRetreat.Active and ReloadRetreat.Active.Void == state then
             ReloadRetreat.Cancelled[ReloadRetreat.Active.Gun] = true
             ReloadRetreat.Active = nil
         end
         VoidRuntime.Stop(state, returnCharacter)
+        if resumeFlight then Flight.SetEnabled(true) end
         refreshVoidLabel()
         return
     end
@@ -1573,17 +1582,19 @@ setVoid = function(enabled, returnCharacter)
         Character = character, Root = root, Proxy = proxy,
         Pivot = pivot, LastProxyPivot = pivot, CameraType = camera.CameraType,
         CameraSubject = camera.CameraSubject, ParkedPosition = root.Position + VoidRuntime.Offset,
-        FloorY = pivot.Position.Y, VerticalSpeed = 0, JumpHeld = false,
     }
+    local resumeFlight = Settings.Fly
     local setupOK, setupError = pcall(function()
-        assert(proxy:FindFirstChildOfClass("Humanoid"), "Local avatar has no Humanoid")
+        local proxyHumanoid = assert(proxy:FindFirstChildOfClass("Humanoid"), "Local avatar has no Humanoid")
+        state.ProxyRoot = assert(proxy:FindFirstChild("HumanoidRootPart"), "Local avatar has no root")
         for _, object in ipairs(proxy:GetDescendants()) do
-            if object:IsA("LuaSourceContainer") or object:IsA("Tool") then object:Destroy() end
+            if object:IsA("LuaSourceContainer") or object:IsA("Tool")
+                or object.Name == "DersHoodFlyAttachment" or object.Name == "DersHoodFlyVelocity"
+                or object.Name == "DersHoodFlyOrientation" then object:Destroy() end
         end
         for _, object in ipairs(proxy:GetDescendants()) do
             if object:IsA("BasePart") then
-                object.Anchored = true
-                object.CanCollide = false
+                object.Anchored = false
                 object.CanTouch = false
                 object.CanQuery = false
             end
@@ -1591,6 +1602,13 @@ setVoid = function(enabled, returnCharacter)
         proxy.Name = "DersHoodLocalVoidAvatar"
         proxy.Parent = workspace
         Flight.SetEnabled(false)
+        proxyHumanoid.PlatformStand = false
+        proxyHumanoid.Sit = false
+        proxyHumanoid.AutoRotate = true
+        proxyHumanoid.EvaluateStateMachine = true
+        proxyHumanoid:ChangeState(Enum.HumanoidStateType.GettingUp)
+        state.ProxyRoot.AssemblyLinearVelocity = Vector3.zero
+        state.ProxyRoot.AssemblyAngularVelocity = Vector3.zero
         releaseGun()
         Aiming = false
         AutoAimPart = nil
@@ -1620,12 +1638,14 @@ setVoid = function(enabled, returnCharacter)
     end)
     if not setupOK then
         VoidRuntime.Stop(state, true)
+        if resumeFlight then Flight.SetEnabled(true) end
         VoidRuntime.LastIssue = "Setup failed: " .. tostring(setupError)
         warn("[Ders Hood] Void setup failed: " .. tostring(setupError))
         refreshVoidLabel()
         return
     end
     VoidState = state
+    if resumeFlight then Flight.SetEnabled(true) end
     refreshVoidLabel()
 end
 ToggleActions.Void = function() setVoid(VoidState == nil) end
@@ -1637,16 +1657,20 @@ connect(LocalPlayer.CharacterRemoving, function()
     setVoid(false, false)
 end)
 
-local function updateVoid(dt)
+local function updateVoid()
     local state = VoidState
     local camera = workspace.CurrentCamera
     if not state or not camera then return end
     local proxyHumanoid = state.Proxy:FindFirstChildOfClass("Humanoid")
     camera.CameraType = Enum.CameraType.Custom
     camera.CameraSubject = proxyHumanoid
-    local step = math.clamp(dt or (1 / 60), 0, 0.1)
-    local position = state.Proxy:GetPivot().Position
     local ownHumanoid = state.Character:FindFirstChildOfClass("Humanoid")
+    state.LastProxyPivot = state.Proxy:GetPivot()
+    if Settings.Fly then
+        proxyHumanoid:Move(Vector3.zero, false)
+        proxyHumanoid.Jump = false
+        return
+    end
     local move = Vector3.zero
     local controlsActive = VoidWindowActive and not CapturingBinding
         and not UserInputService:GetFocusedTextBox() and not GuiService.MenuIsOpen
@@ -1666,26 +1690,25 @@ local function updateVoid(dt)
         end
     end
     if move.Magnitude > 1 then move = move.Unit end
-    local speed = ownHumanoid and ownHumanoid.WalkSpeed or 16
-    local nextPosition = position + move * speed * step
-    local space = controlsActive and UserInputService:IsKeyDown(Enum.KeyCode.Space)
-    if space and not state.JumpHeld and position.Y <= state.FloorY + 0.05 then
-        state.VerticalSpeed = ownHumanoid and ownHumanoid.JumpPower or 50
+    proxyHumanoid.WalkSpeed = ownHumanoid and ownHumanoid.WalkSpeed or 16
+    if ownHumanoid then
+        proxyHumanoid.UseJumpPower = ownHumanoid.UseJumpPower
+        proxyHumanoid.JumpPower = ownHumanoid.JumpPower
+        proxyHumanoid.JumpHeight = ownHumanoid.JumpHeight
+        proxyHumanoid.MaxSlopeAngle = ownHumanoid.MaxSlopeAngle
     end
-    state.JumpHeld = space
-    state.VerticalSpeed = state.VerticalSpeed - workspace.Gravity * step
-    local height = math.max(state.FloorY, nextPosition.Y + state.VerticalSpeed * step)
-    if height <= state.FloorY then state.VerticalSpeed = 0 end
-    nextPosition = Vector3.new(nextPosition.X, height, nextPosition.Z)
-    local facing = move
-    if UserInputService.MouseBehavior == Enum.MouseBehavior.LockCenter then
+    proxyHumanoid:Move(move, false)
+    proxyHumanoid.Jump = controlsActive and (UserInputService:IsKeyDown(Enum.KeyCode.Space)
+        or (ownHumanoid and ownHumanoid.Jump == true)) or false
+    local shiftLocked = controlsActive and UserInputService.MouseBehavior == Enum.MouseBehavior.LockCenter
+    proxyHumanoid.AutoRotate = not shiftLocked
+    if shiftLocked then
         local look = camera.CFrame.LookVector
-        facing = Vector3.new(look.X, 0, look.Z)
-    end
-    if facing.Magnitude > 0.001 then
-        state.Proxy:PivotTo(CFrame.lookAt(nextPosition, nextPosition + facing.Unit))
-    else
-        state.Proxy:PivotTo(CFrame.new(nextPosition) * state.Proxy:GetPivot().Rotation)
+        local facing = Vector3.new(look.X, 0, look.Z)
+        if facing.Magnitude > 0.001 then
+            local position = state.ProxyRoot.Position
+            state.ProxyRoot.CFrame = CFrame.lookAt(position, position + facing.Unit)
+        end
     end
     state.LastProxyPivot = state.Proxy:GetPivot()
 end
@@ -2303,7 +2326,7 @@ local function updateAutoKill(character)
             AutoStatus.Text = "Waiting to approach target"
             return
         end
-        Flight.SetEnabled(false)
+        if not VoidState then Flight.SetEnabled(false) end
         local destination
         if Settings.CombatMove then
             destination = chooseCombatPosition(character, targetCharacter, targetRoot, root)

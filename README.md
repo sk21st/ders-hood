@@ -103,8 +103,9 @@ The controls below describe these defaults; assigned keys replace them.
   moves stop Auto Kill with `No clear firing angle; stopped` instead of cycling
   indefinitely. A successful firing attempt resets that recovery cycle.
 - **Aimlock** enables head targeting while RMB is held. Release RMB to stop.
-- **Fly (F)** toggles the updated flight implementation. WASD moves relative to
-  the camera; Space/Left Ctrl controls height. There is no Shift boost.
+- **Fly (F)** toggles flight on the current avatar, including the local avatar
+  while voided. WASD moves relative to the camera; Space/Left Ctrl controls
+  height. There is no Shift boost. Turning fly off while voided resumes walking.
 - Use the speed field or its minus/plus buttons to set 10-1000 studs/second.
   Page Up/Down adjusts the same speed by 10. The default is 50.
 - Enter a target's username or unique prefix (case-insensitive), then enable
@@ -120,14 +121,20 @@ The controls below describe these defaults; assigned keys replace them.
   departure stops the run; standing up does not restart it automatically.
 - **Void (T)** moves the real character 10,000 studs sideways in X/Z and 1,000
   studs up, while a local-only avatar copy remains in the original area.
-  WASD/native movement input moves the copy, and Space jumps. Roblox's normal
+  WASD/native movement input drives the copy's Humanoid, and Space jumps. Roblox's normal
   camera follows its Humanoid, preserving mouse-look, zoom and native shift-lock
   behavior instead of pinning the view. T returns the real character to the
-  copy's current location and removes the copy. Copy movement is local visual
-  movement on a flat reference plane; it does not interact with the server's
-  world or provide normal collision handling. This is distant relocation, not
+  copy's current location and removes the copy. The unanchored copy uses local
+  Humanoid physics and its existing collision settings, rather than a fixed
+  reference plane. Walking speed, jump mode, jump height/power, and slope limit
+  follow the real Humanoid. Camera shift-lock controls facing; ordinary walking
+  restores automatic rotation. This is distant relocation, not
   verified server-side invisibility.
-  Flight turns off when void starts; enabling flight returns from void first.
+  Fly and void can remain enabled together. Entering void transfers active
+  flight to the copy; leaving void transfers it back to the real character.
+  F toggles flight without leaving void. Space rises and Left Ctrl descends
+  while flying. The real character stays parked while the copy moves, except
+  during the existing combat phase. Corrections stop both void and flight.
   Auto Kill can run with void enabled. The local avatar/camera remain, while
   the real character approaches the target to shoot. The button reads
   **COMBAT** during this phase. The real character may be visible and vulnerable
@@ -197,8 +204,9 @@ Activate/Deactivate methods. The weapon's own cooldown still limits actual
 shots; this does not establish a higher server firing rate. It follows
 targets that move more than 12 studs away. Combat Move permits an approach at
 most every 100 ms; with it OFF, approach attempts remain limited to once per
-second. Offscreen targets can be approached. Flight turns off when Auto Kill
-starts so the flight constraints do not compete with teleporting.
+second. Offscreen targets can be approached. Real-character flight turns off when Auto Kill
+starts so the flight constraints do not compete with teleporting. Flight on the
+local void avatar remains independent of real-character combat approaches.
 
 The weapon's own scripts still determine ammo, cooldown, range, shots and server
 damage. Empty magazines stop firing and request reload through the current

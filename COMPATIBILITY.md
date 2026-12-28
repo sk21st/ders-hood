@@ -49,6 +49,18 @@ may see and hit the real character. `COMBAT` does not establish invisibility.
 Stopping Auto Kill parks the real character again; rejected approaches stop
 both features without overriding the corrected position.
 
+Void walking now delegates movement and jumping to the unanchored local
+Humanoid, preserving copied body collisions and native gravity instead of
+moving an anchored copy across an artificial floor. Movement settings follow
+the real Humanoid, including both jump modes. See Roblox's
+[Humanoid reference](https://create.roblox.com/docs/reference/engine/classes/Humanoid).
+Flight targets this local avatar while voided, leaving the real character's
+hover separate. Entering/leaving void transfers active flight between avatars;
+turning flight off resumes Humanoid movement. Corrections stop flight before
+cleanup, preserving the real character's corrected position. These paths have
+mocked regression coverage; live collision, animation, camera, and server
+behavior still need an in-game check.
+
 Aim callbacks retain the selected body part between render frames, including weapon
 cooldown frames. `Counters.AimReplies` and `Counters.PositionReplies` count
 responses that actually used that target. If shot attempts increase while both
