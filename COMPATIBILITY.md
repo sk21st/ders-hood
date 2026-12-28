@@ -116,6 +116,18 @@ proxy flight. No live server test was available.
 Diagnostics expose `VoidShotPending`, `VoidExposureMs`, `LastVoidExposureMs`,
 `Counters.RetreatAttempts`, and `Counters.ShotFeedbackTimeouts`.
 
+Cooldown top-ups use completed reload requests observed on the same Tool
+instance. They require a partially filled magazine and enough remaining time
+before the known next firing/approach/probe deadline for the slowest observed
+reload plus max(50 ms, 15%). A boolean weapon cooldown supplies no duration;
+unknown timings and insufficient windows skip the optional request. Active
+top-ups wait for an ammo increase with Reload clear, rather than treating the
+existing partial ammo as completion. This wait also applies with Reload Void
+OFF. A 15-second timeout stops automation and discards that timing sample.
+Measured timing is an estimate; server latency or changed weapon behavior can
+extend an actual reload beyond the planned window. Tests use mocked timing;
+no live timing or hit-rate measurement is claimed.
+
 Blocked or unaligned first-shot positions can trigger recovery movement even
 before the first firing attempt. Eight failed recovery moves stop the run.
 `RecoveringAim`, `RecoveryAttempts`, and `FireIntervalMs` report this state and

@@ -12,6 +12,12 @@ query. Future changes are verified and uploaded before completion, following
 [AGENTS.md](AGENTS.md). An upload failure must be reported rather than claiming
 the loader is updated.
 
+The published root script is an obfuscated release build. The readable
+`DersHood.lua` stays on S's PC; the local `release/DersHood.lua` is the exact
+artifact published at the repository root. `release/manifest.json` records its
+provider, settings, source/artifact hashes, and verification results. Older
+GitHub commits still contain the earlier readable source.
+
 `DersHood.lua` is the self-contained hub. `Fly.lua` also remains available as a
 standalone flight script. The main hub requires the client-side Drawing API.
 It embeds the same flight implementation as `Fly.lua`; no runtime file loader,
@@ -78,6 +84,15 @@ The controls below describe these defaults; assigned keys replace them.
   shared with Auto Kill, respect an active reload, and retry at most once every
   three seconds. Turning this OFF also disables Auto Kill's reload requests.
   This is immediate reload requesting; the game controls refill timing.
+  While parked between Auto Kill firing windows, a partially filled gun may
+  also reload if its slowest measured reload plus a margin fits the remaining
+  known wait. Timings are learned from completed reload requests on that exact
+  gun during this run. The margin is at least 50 ms or 15% of the measured time.
+  Unknown durations, short waits, full magazines, and active weapon firing
+  cooldown flags skip this top-up and preserve the current cycle. A firing flag
+  alone supplies no reliable remaining duration. Optional reloads wait for an
+  ammo increase and a clear reload flag before resuming, even when Reload Void
+  is OFF. Server variation can still make a measured estimate overrun the wait.
 - **Reload Void** defaults ON and applies only while Auto Kill is enabled.
   It parks the real character using the existing void implementation before an
   Auto Kill reload request, or when the game's reload flag is observed during
@@ -316,6 +331,9 @@ transforms, callback reads, and camera solves for comparing local runs.
 `VoidShotPending`, `VoidExposureMs`, and `LastVoidExposureMs` report the local
 shot window and elapsed exposure. `Counters.RetreatAttempts` and
 `Counters.ShotFeedbackTimeouts` count retreats and missing-feedback timeouts.
+`MeasuredReloadSeconds`, `ReloadTimingSamples`, `CooldownReloadActive`, and
+`CooldownReloadDecision` expose cooldown top-up decisions.
+`Counters.CooldownReloadRequests` counts optional reload requests.
 `AimPart`, `ObservedTargetHealth`, `ObservedHealthLoss`, `ObservedAmmoConsumed`,
 and `ObservedTargetDowned` distinguish aiming, attempts, ammo changes, and target
 state. Health loss may come from any attacker; these observations do not prove

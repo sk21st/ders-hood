@@ -1,0 +1,26 @@
+{
+  "created_utc": "2026-12-28T16:58:52.355Z",
+  "provider": "Prometheus Playground",
+  "provider_url": "https://prometheus-lua.github.io/Prometheus/",
+  "preset": "Weak",
+  "lua_version": "Lua51",
+  "pretty_print": false,
+  "source_file": "DersHood.lua (local readable source)",
+  "artifact_file": "release/DersHood.lua",
+  "published_path": "DersHood.lua",
+  "source_sha256": "336ad6c913159221bd916d3a121cb2222ef1c5cf0f7caaf0d95063bd813ee454",
+  "normalized_input_sha256": "a847261903aaf4de38612635dcccf6e82f4de297684f940741af8d350e42077a",
+  "artifact_sha256": "a61295c0fc03b71141f7e06a3c7f5253e56f5ad326a7fc3230553a0bc222ec11",
+  "source_bytes": 119877,
+  "artifact_bytes": 345344,
+  "verification": {
+    "source_syntax": "pass",
+    "artifact_syntax": "pass",
+    "source_hub_tests": 268,
+    "artifact_hub_tests": 268,
+    "source_flight_tests": 18,
+    "artifact_flight_tests": 18,
+    "live_roblox": "not tested; no connected Studio"
+  },
+  "seed_displayed_after_build": 999245326
+}

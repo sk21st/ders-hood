@@ -4294,4 +4294,171 @@ check("an immediate reload completion cannot erase the shot retreat gap", functi
     unload()
 end)
 
+local function trainedReloadGun(duration)
+    local gun = manualWeapon()
+    gun.Ammo.Value = 0
+    render()
+    Clock = Clock + duration
+    gun.Ammo.Value = 6
+    render()
+    return gun
+end
+
+local function parkedAfterMeasuredShot(gun, interval)
+    enableCombatMove()
+    enableReloadRetreat()
+    find("FireIntervalInput").Text = tostring(interval)
+    find("FireIntervalInput").FocusLost:Fire()
+    pressT()
+    find("AutoKillToggle").Activated:Fire()
+    render()
+    Clock = Clock + 0.051
+    render()
+    assert(gun.activations == 1)
+    gun.Ammo.Value = 5
+    Clock = Clock + 0.001
+    render()
+    assert(localPlayer.Character.HumanoidRootPart.Position.X == 10000)
+end
+
+check("a measured reload fits inside a long cooldown without resuming on partial ammo", function()
+    local gun = trainedReloadGun(0.1)
+    parkedAfterMeasuredShot(gun, 200)
+    render()
+    assert(#reloadRemote.requests == 2, "A reload that fits the cooldown was skipped")
+    assert(environment.shared.DersHood.GetDiagnostics().CooldownReloadActive)
+    Clock = Clock + 0.04
+    render()
+    assert(environment.shared.DersHood.GetDiagnostics().CooldownReloadActive)
+    assert(gun.activations == 1 and localPlayer.Character.HumanoidRootPart.Position.X == 10000)
+    Clock = Clock + 0.06
+    gun.Ammo.Value = 6
+    localPlayer.Character.BodyEffects = effects({ Reload = true })
+    render()
+    assert(environment.shared.DersHood.GetDiagnostics().CooldownReloadActive)
+    localPlayer.Character.BodyEffects = nil
+    render()
+    assert(not environment.shared.DersHood.GetDiagnostics().CooldownReloadActive)
+    assert(gun.activations == 1)
+    Clock = Clock + 0.1
+    render()
+    Clock = Clock + 0.051
+    render()
+    assert(gun.activations == 2)
+    unload()
+end)
+
+check("short cooldowns skip a measured reload and continue the firing cycle", function()
+    local gun = trainedReloadGun(0.1)
+    parkedAfterMeasuredShot(gun, 20)
+    render()
+    assert(#reloadRemote.requests == 1)
+    assert(environment.shared.DersHood.GetDiagnostics().CooldownReloadDecision == "Cooldown too short; continuing")
+    Clock = Clock + 0.051
+    render()
+    Clock = Clock + 0.051
+    render()
+    assert(gun.activations == 2)
+    unload()
+end)
+
+check("unknown reload duration is never guessed from a long cooldown", function()
+    local gun = manualWeapon()
+    parkedAfterMeasuredShot(gun, 200)
+    render()
+    assert(#reloadRemote.requests == 0)
+    assert(environment.shared.DersHood.GetDiagnostics().MeasuredReloadSeconds == 0)
+    assert(environment.shared.DersHood.GetDiagnostics().CooldownReloadDecision == "No measured reload for this gun")
+    unload()
+end)
+
+check("reload measurements are isolated to the actual gun instance", function()
+    local trained = trainedReloadGun(0.1)
+    trained.Parent = backpack
+    table.insert(backpack.tools, trained)
+    local gun = makeTool()
+    parkedAfterMeasuredShot(gun, 200)
+    render()
+    assert(#reloadRemote.requests == 1)
+    assert(environment.shared.DersHood.GetDiagnostics().MeasuredReloadSeconds == 0)
+    unload()
+end)
+
+check("the slowest completed reload controls future cooldown decisions", function()
+    local gun = trainedReloadGun(0.1)
+    gun.Ammo.Value = 0
+    render()
+    Clock = Clock + 0.4
+    gun.Ammo.Value = 6
+    render()
+    local diagnostics = environment.shared.DersHood.GetDiagnostics()
+    assert(diagnostics.ReloadTimingSamples == 2 and diagnostics.MeasuredReloadSeconds >= 0.39)
+    parkedAfterMeasuredShot(gun, 200)
+    render()
+    assert(#reloadRemote.requests == 2 and not environment.shared.DersHood.GetDiagnostics().CooldownReloadActive)
+    unload()
+end)
+
+check("Auto Reload off prevents optional cooldown reload requests", function()
+    local gun = trainedReloadGun(0.1)
+    find("AutoReloadToggle").Activated:Fire()
+    parkedAfterMeasuredShot(gun, 200)
+    render()
+    assert(#reloadRemote.requests == 1 and not environment.shared.DersHood.GetDiagnostics().CooldownReloadActive)
+    unload()
+end)
+
+check("an unknown weapon firing cooldown does not authorize a reload", function()
+    local gun = trainedReloadGun(0.1)
+    parkedAfterMeasuredShot(gun, 200)
+    localPlayer.Character.BodyEffects = effects({ GunFiring = true })
+    render()
+    assert(#reloadRemote.requests == 1)
+    localPlayer.Character.BodyEffects = nil
+    unload()
+end)
+
+check("cooldown reload still waits for refill with Reload Void switched off", function()
+    local gun = trainedReloadGun(0.1)
+    parkedAfterMeasuredShot(gun, 200)
+    find("ReloadVoidToggle").Activated:Fire()
+    render()
+    assert(#reloadRemote.requests == 2 and not environment.shared.DersHood.GetDiagnostics().ReloadRetreatActive)
+    Clock = Clock + 0.3
+    render()
+    assert(gun.activations == 1 and environment.shared.DersHood.GetDiagnostics().CooldownReloadActive)
+    gun.Ammo.Value = 6
+    render()
+    assert(not environment.shared.DersHood.GetDiagnostics().CooldownReloadActive)
+    Clock = Clock + 0.051
+    render()
+    assert(gun.activations == 2)
+    unload()
+end)
+
+check("an unacknowledged cooldown reload times out without shooting partial ammo", function()
+    local gun = trainedReloadGun(0.1)
+    parkedAfterMeasuredShot(gun, 200)
+    render()
+    Clock = Clock + 15.01
+    render()
+    assert(gun.activations == 1 and #reloadRemote.requests == 2)
+    assert(find("AutoKillToggle").Text == "Auto Kill (test): OFF")
+    assert(find("AutoReloadToggle").Text == "Auto Reload: OFF")
+    assert(not environment.shared.DersHood.GetDiagnostics().CooldownReloadActive)
+    unload()
+end)
+
+check("a failed cooldown reload request clears the pending reload and stops Auto Kill", function()
+    local gun = trainedReloadGun(0.1)
+    parkedAfterMeasuredShot(gun, 200)
+    local fireServer = reloadRemote.FireServer
+    reloadRemote.FireServer = function() error("Reload rejected") end
+    assert(pcall(render))
+    assert(not environment.shared.DersHood.GetDiagnostics().CooldownReloadActive)
+    assert(find("AutoKillToggle").Text == "Auto Kill (test): OFF" and gun.activations == 1)
+    reloadRemote.FireServer = fireServer
+    unload()
+end)
+
 print(string.format("%d tests passed", passed))
