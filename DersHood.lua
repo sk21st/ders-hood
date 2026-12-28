@@ -35,6 +35,7 @@ local Settings = {
     ReloadVoid = true,
     CombatMove = true,
     FireIntervalMs = 20,
+    PerformanceMode = false,
 }
 
 local SettingsFile = "ders_hood_settings.json"
@@ -114,6 +115,20 @@ Settings.AutoKill = false
 -- Requested startup preset. No shot is sent until the player holds fire.
 Settings.RapidFire = true
 Settings.AutoReload = true
+local function identifyRuntime()
+    local getters = { [1] = identifyexecutor, [2] = getexecutorname }
+    for index = 1, 2 do
+        if type(getters[index]) == "function" then
+            local ok, name = pcall(getters[index])
+            if ok and type(name) == "string" and #name > 0 and #name <= 128 then return name end
+        end
+    end
+    return "Unknown"
+end
+local ExecutorName = identifyRuntime()
+local IsXeno = ExecutorName:lower():match("%f[%w]xeno%f[%W]") ~= nil
+-- Executor defaults are selected per run; a saved XENO profile must not leak to another executor.
+Settings.PerformanceMode = IsXeno
 
 local Keybinds = {
     Enabled = "F1", ShowName = "F2", Aimlock = "F4", Fly = "F",
@@ -122,8 +137,9 @@ local Keybinds = {
     RapidFire = "F5", AutoReload = "F6",
     ReloadVoid = "F7",
     CombatMove = "F8",
+    PerformanceMode = "F10",
 }
-local BindingOrder = { "Enabled", "ShowName", "Aimlock", "Fly", "AutoKill", "Void", "ToggleUI", "Unload", "AimHold", "RapidFire", "AutoReload", "ReloadVoid", "CombatMove" }
+local BindingOrder = { "Enabled", "ShowName", "Aimlock", "Fly", "AutoKill", "Void", "ToggleUI", "Unload", "AimHold", "RapidFire", "AutoReload", "ReloadVoid", "CombatMove", "PerformanceMode" }
 local function validBinding(name)
     if name == "None" or name == "MouseButton2" or name == "MouseButton3" then return true end
     if type(name) ~= "string" or #name > 40 or name == "Unknown" or name == "Escape"
@@ -189,6 +205,11 @@ local AutoAimPart = nil
 local AimPartHoldUntil = 0
 local CombatProgress = {}
 local AutoAimScreenReady = false
+local RenderFrame = 0
+local CameraAimCache = {}
+local AimBindingCache = { Frame = -1, NextAt = 0, Ready = false }
+local Perf = { DrawingWrites = 0, ESPUpdates = 0, BoundsBuilds = 0, BodyScans = 0,
+    GeometryTransforms = 0, AimBindingReads = 0, CameraSolves = 0 }
 local WeaponAimBindings = {}
 
 local NextEquipAt = 0
@@ -320,7 +341,7 @@ local EdgeMap = {
 }
 
 local function createBox()
-    local box = { Edges = {} }
+    local box = { Edges = {}, States = {}, Projected = {}, Hidden = true }
     for index = 1, 12 do
         box.Edges[index] = newDrawing("Line", {
             Transparency = 1,
@@ -328,33 +349,65 @@ local function createBox()
             Color = Color,
             Visible = false,
         })
+        box.States[index] = { Visible = false, Thickness = 2 }
     end
 
     function box:SetVisible(visible)
-        for _, edge in ipairs(self.Edges) do
-            edge.Visible = visible
+        if not visible and self.Hidden then return end
+        for index, edge in ipairs(self.Edges) do
+            local state = self.States[index]
+            if state.Visible ~= visible then
+                edge.Visible = visible
+                state.Visible = visible
+                Perf.DrawingWrites = Perf.DrawingWrites + 1
+            end
         end
+        self.Hidden = not visible
     end
 
     function box:Update(frame, size, distance)
         local x, y, z = size.X / 2, size.Y / 2, size.Z / 2
-        local corners = {
+        if self.SizeX ~= size.X or self.SizeY ~= size.Y or self.SizeZ ~= size.Z then
+        self.SizeX, self.SizeY, self.SizeZ = size.X, size.Y, size.Z
+        self.Corners = {
             CFrame.new(-x, -y, -z), CFrame.new(x, -y, -z),
             CFrame.new(x, -y, z), CFrame.new(-x, -y, z),
             CFrame.new(-x, y, -z), CFrame.new(x, y, -z),
             CFrame.new(x, y, z), CFrame.new(-x, y, z),
         }
-        local projected = {}
-        for index, corner in ipairs(corners) do
+        end
+        self.Hidden = false
+        local projected = self.Projected
+        for index, corner in ipairs(self.Corners) do
             projected[index] = Camera:WorldToViewportPoint((frame * corner).Position)
         end
+        local thickness = math.clamp(2 + distance / 2000, 2, 4)
         for index, pair in ipairs(EdgeMap) do
             local first, second = projected[pair[1]], projected[pair[2]]
             local edge = self.Edges[index]
-            edge.From = Vector2.new(first.X, first.Y)
-            edge.To = Vector2.new(second.X, second.Y)
-            edge.Thickness = math.clamp(2 + distance / 2000, 2, 4)
-            edge.Visible = first.Z > 0 and second.Z > 0
+            local state = self.States[index]
+            local x1, y1, x2, y2 = first.X, first.Y, second.X, second.Y
+            if state.X1 ~= x1 or state.Y1 ~= y1 then
+                edge.From = Vector2.new(x1, y1)
+                state.X1, state.Y1 = x1, y1
+                Perf.DrawingWrites = Perf.DrawingWrites + 1
+            end
+            if state.X2 ~= x2 or state.Y2 ~= y2 then
+                edge.To = Vector2.new(x2, y2)
+                state.X2, state.Y2 = x2, y2
+                Perf.DrawingWrites = Perf.DrawingWrites + 1
+            end
+            if state.Thickness ~= thickness then
+                edge.Thickness = thickness
+                state.Thickness = thickness
+                Perf.DrawingWrites = Perf.DrawingWrites + 1
+            end
+            local visible = first.Z > 0 and second.Z > 0
+            if state.Visible ~= visible then
+                edge.Visible = visible
+                state.Visible = visible
+                Perf.DrawingWrites = Perf.DrawingWrites + 1
+            end
         end
     end
 
@@ -383,17 +436,32 @@ local function addPlayer(player)
             Transparency = 0.85,
             Visible = false,
         }),
+        NameVisible = false,
     }
 end
 
+local function setNameVisible(entry, visible)
+    if entry.NameVisible == visible then return end
+    entry.NameTag.Visible = visible
+    entry.NameVisible = visible
+    Perf.DrawingWrites = Perf.DrawingWrites + 1
+end
 local function hideEntry(entry)
     entry.Box:SetVisible(false)
-    entry.NameTag.Visible = false
+    setNameVisible(entry, false)
+end
+local function clearBodyCache(entry)
+    if entry.BodyConnections then
+        for _, connection in ipairs(entry.BodyConnections) do connection:Disconnect() end
+    end
+    entry.BodyConnections, entry.BodyCharacter, entry.BodyParts = nil, nil, nil
+    entry.BodyDirty, entry.BodyEvents = nil, nil
 end
 
 local function removePlayer(player)
     local entry = Entries[player]
     if entry then
+        clearBodyCache(entry)
         entry.Box:Remove()
         entry.NameTag:Remove()
         Entries[player] = nil
@@ -409,32 +477,58 @@ local BodyPartNames = {
     RightUpperLeg = true, RightLowerLeg = true, RightFoot = true,
 }
 
-local function bodyBounds(character, root)
-    local minimum = Vector3.new(math.huge, math.huge, math.huge)
-    local maximum = Vector3.new(-math.huge, -math.huge, -math.huge)
-    local count = 0
-    for _, part in ipairs(character:GetChildren()) do
-        if BodyPartNames[part.Name] and part:IsA("BasePart") then
-            count = count + 1
-            local half = part.Size / 2
-            for x = -1, 1, 2 do
-                for y = -1, 1, 2 do
-                    for z = -1, 1, 2 do
-                        local world = (part.CFrame * CFrame.new(half.X * x, half.Y * y, half.Z * z)).Position
-                        local point = root.CFrame:PointToObjectSpace(world)
-                        minimum = Vector3.new(math.min(minimum.X, point.X), math.min(minimum.Y, point.Y), math.min(minimum.Z, point.Z))
-                        maximum = Vector3.new(math.max(maximum.X, point.X), math.max(maximum.Y, point.Y), math.max(maximum.Z, point.Z))
-                    end
-                end
+local function bodyParts(character, entry)
+    if not Settings.PerformanceMode then
+        Perf.BodyScans = Perf.BodyScans + 1
+        return character:GetChildren()
+    end
+    if entry.BodyCharacter ~= character then
+        clearBodyCache(entry)
+        entry.BodyCharacter, entry.BodyDirty = character, true
+        if character.ChildAdded and character.ChildRemoved then
+            local function changed(child)
+                if child:IsA("BasePart") then entry.BodyDirty = true end
             end
+            entry.BodyConnections = { character.ChildAdded:Connect(changed), character.ChildRemoved:Connect(changed) }
+            entry.BodyEvents = true
         end
     end
-    if count == 0 then return root.CFrame, Vector3.new(4, 6, 2) end
-    return root.CFrame * CFrame.new((minimum + maximum) / 2), maximum - minimum
+    if not entry.BodyEvents then entry.BodyDirty = true end
+    if entry.BodyDirty or not entry.BodyParts then
+        local parts = {}
+        Perf.BodyScans = Perf.BodyScans + 1
+        for _, part in ipairs(character:GetChildren()) do
+            if part:IsA("BasePart") then parts[#parts + 1] = part end
+        end
+        entry.BodyParts, entry.BodyDirty = parts, false
+    end
+    return entry.BodyParts
+end
+local function bodyBounds(character, root, entry)
+    Perf.BoundsBuilds = Perf.BoundsBuilds + 1
+    local minX, minY, minZ, maxX, maxY, maxZ = math.huge, math.huge, math.huge, -math.huge, -math.huge, -math.huge
+    local inverse, count = root.CFrame:Inverse(), 0
+    for _, part in ipairs(bodyParts(character, entry)) do
+        if part.Parent == character and BodyPartNames[part.Name] and part:IsA("BasePart") then
+            count = count + 1
+            local half, relative = part.Size / 2, inverse * part.CFrame
+            local point, right, up, look = relative.Position, relative.RightVector, relative.UpVector, relative.LookVector
+            -- Exact oriented-box extents, without transforming eight corners per limb.
+            local x = math.abs(right.X)*half.X + math.abs(up.X)*half.Y + math.abs(look.X)*half.Z
+            local y = math.abs(right.Y)*half.X + math.abs(up.Y)*half.Y + math.abs(look.Y)*half.Z
+            local z = math.abs(right.Z)*half.X + math.abs(up.Z)*half.Y + math.abs(look.Z)*half.Z
+            minX, minY, minZ = math.min(minX,point.X-x), math.min(minY,point.Y-y), math.min(minZ,point.Z-z)
+            maxX, maxY, maxZ = math.max(maxX,point.X+x), math.max(maxY,point.Y+y), math.max(maxZ,point.Z+z)
+            Perf.GeometryTransforms = Perf.GeometryTransforms + 1
+        end
+    end
+    if count == 0 then return Vector3.zero, Vector3.new(4, 6, 2) end
+    return Vector3.new((minX+maxX)/2,(minY+maxY)/2,(minZ+maxZ)/2), Vector3.new(maxX-minX,maxY-minY,maxZ-minZ)
 end
 
 local function updatePlayer(player, entry)
     local character = player.Character
+    if entry.BodyCharacter and (entry.BodyCharacter ~= character or not Settings.PerformanceMode) then clearBodyCache(entry) end
     if not Settings.Enabled or not Camera or not character or not character.Parent then
         hideEntry(entry)
         return
@@ -450,21 +544,31 @@ local function updatePlayer(player, entry)
     end
 
     local distance = (Camera.CFrame.Position - head.Position).Magnitude
+    if distance > Settings.MaxDistance then hideEntry(entry); return end
     local position, onScreen = Camera:WorldToViewportPoint(head.Position)
-    if distance > Settings.MaxDistance or position.Z <= 0 or not onScreen then
+    if position.Z <= 0 or not onScreen then
         hideEntry(entry)
         return
     end
 
-    local frame, size = bodyBounds(character, root)
+    local center, size = bodyBounds(character, root, entry)
+    local frame = root.CFrame * CFrame.new(center)
     entry.Box:Update(frame, size, distance)
-    entry.NameTag.Visible = Settings.ShowName
+    setNameVisible(entry, Settings.ShowName)
     if Settings.ShowName then
         local upper = Camera:WorldToViewportPoint(
             (root.CFrame * CFrame.new(0, head.Size.Y + root.Size.Y, 0)).Position
         )
-        entry.NameTag.Text = player.Name
-        entry.NameTag.Position = Vector2.new(upper.X, upper.Y - entry.NameTag.TextBounds.Y)
+        if not entry.NameHeight then
+            local height = entry.NameTag.TextBounds.Y
+            if height > 0 then entry.NameHeight = height end
+        end
+        local x, y = upper.X, upper.Y - (entry.NameHeight or 0)
+        if entry.NameX ~= x or entry.NameY ~= y then
+            entry.NameTag.Position = Vector2.new(x, y)
+            entry.NameX, entry.NameY = x, y
+            Perf.DrawingWrites = Perf.DrawingWrites + 1
+        end
     end
 end
 
@@ -779,6 +883,13 @@ local function lockAutoKillCamera(allowPending)
     local viewport = camera.ViewportSize
     if not isFinite(pointer.X) or not isFinite(pointer.Y)
         or pointer.X < 0 or pointer.Y < 0 or pointer.X >= viewport.X or pointer.Y >= viewport.Y then return false end
+    if CameraAimCache.Frame == RenderFrame and CameraAimCache.Camera == camera
+        and CameraAimCache.Position == position and CameraAimCache.X == pointer.X and CameraAimCache.Y == pointer.Y
+        and CameraAimCache.Width == viewport.X and CameraAimCache.Height == viewport.Y
+        and CameraAimCache.FOV == camera.FieldOfView and CameraAimCache.Output == camera.CFrame then
+        AutoAimScreenReady = CameraAimCache.Ready
+        return AutoAimScreenReady
+    end
     local origin = camera.CFrame.Position
     if (position - origin).Magnitude < 0.001 then return false end
     -- Solve yaw and pitch for the cursor ray while keeping the horizon level.
@@ -793,6 +904,7 @@ local function lockAutoKillCamera(allowPending)
         - math.atan2(localRay.Y, -localRay.Z)
     local sinePitch, cosinePitch = math.sin(pitch), math.cos(pitch)
     if cosinePitch <= 0.001 then return false end -- Pause rather than flip the view upside down.
+    Perf.CameraSolves = Perf.CameraSolves + 1
     local pitchedZ = localRay.Y * sinePitch + localRay.Z * cosinePitch
     local yaw = math.atan2(direction.Z, direction.X) - math.atan2(pitchedZ, localRay.X)
     local sineYaw, cosineYaw = math.sin(yaw), math.cos(yaw)
@@ -803,11 +915,14 @@ local function lockAutoKillCamera(allowPending)
     local projected, onScreen = camera:WorldToViewportPoint(position)
     AutoAimScreenReady = onScreen and projected.Z > 0
         and (Vector2.new(projected.X, projected.Y) - pointer).Magnitude <= 2
+    CameraAimCache = { Frame = RenderFrame, Camera = camera, Position = position, X = pointer.X, Y = pointer.Y,
+        Width = viewport.X, Height = viewport.Y, FOV = camera.FieldOfView, Output = camera.CFrame, Ready = AutoAimScreenReady }
     return AutoAimScreenReady
 end
 
 local function bindWeaponAim(remote, supportsDirection)
     if not remote or not remote:IsA("RemoteFunction") or type(getcallbackvalue) ~= "function" then return false end
+    Perf.AimBindingReads = Perf.AimBindingReads + 1
     local ok, original = pcall(getcallbackvalue, remote, "OnClientInvoke")
     if not ok or type(original) ~= "function" then return false end
     local previous = WeaponAimBindings[remote]
@@ -834,13 +949,20 @@ local function bindWeaponAim(remote, supportsDirection)
     return true
 end
 
-local function installWeaponAim()
+local function installWeaponAim(force)
+    local now = os.clock()
+    if AimBindingCache.Frame == RenderFrame or (not force and now < AimBindingCache.NextAt) then
+        return AimBindingCache.Ready, "callback aim"
+    end
     local folder = ReplicatedStorage:FindFirstChild("RemoteFunction")
     local main = folder and folder:FindFirstChild("RemoteFunction")
     local remotes = ReplicatedStorage:FindFirstChild("MainRemotes")
     local position = remotes and remotes:FindFirstChild("InvokeServer")
     local directionBound = bindWeaponAim(main, true)
     bindWeaponAim(position, false)
+    AimBindingCache.Frame = RenderFrame
+    AimBindingCache.NextAt = now + (Settings.PerformanceMode and 0.25 or 0)
+    AimBindingCache.Ready = directionBound
 
     return directionBound, "callback aim"
 end
@@ -943,7 +1065,7 @@ local Content = Instance.new("ScrollingFrame")
 Content.Name = "FeatureControls"
 Content.Position = UDim2.fromOffset(0, 38)
 Content.Size = UDim2.new(1, 0, 1, -38)
-Content.CanvasSize = UDim2.fromOffset(0, 822)
+Content.CanvasSize = UDim2.fromOffset(0, 864)
 Content.ScrollBarThickness = 4
 Content.ScrollBarImageColor3 = Theme.Muted
 Content.BackgroundTransparency = 1
@@ -1181,7 +1303,7 @@ local function createToggle(key, label, y)
             if not Settings.Enabled then
                 hideEntry(entry)
             elseif not Settings.ShowName then
-                entry.NameTag.Visible = false
+                setNameVisible(entry, false)
             end
         end
         saveState()
@@ -1282,9 +1404,10 @@ createToggle("RapidFire", "Rapid Fire", 566)
 createToggle("AutoReload", "Auto Reload", 608)
 createToggle("ReloadVoid", "Reload Void", 650)
 createToggle("CombatMove", "Combat Move", 692)
+createToggle("PerformanceMode", "Performance", 734)
 local FireIntervalLabel = Instance.new("TextLabel")
 FireIntervalLabel.Name = "FireIntervalLabel"
-FireIntervalLabel.Position = UDim2.fromOffset(12, 692)
+FireIntervalLabel.Position = UDim2.fromOffset(12, 734)
 FireIntervalLabel.Size = UDim2.new(1, -24, 0, 18)
 FireIntervalLabel.BackgroundTransparency = 1
 FireIntervalLabel.Text = "Fire interval (ms)"
@@ -1292,15 +1415,15 @@ FireIntervalLabel.TextColor3 = Theme.Muted
 FireIntervalLabel.Font = Enum.Font.GothamSemibold
 FireIntervalLabel.TextSize = 11
 FireIntervalLabel.Parent = Content
-local FireFaster = createButton("FireFaster", "-", 752)
+local FireFaster = createButton("FireFaster", "-", 794)
 FireFaster.Size = UDim2.fromOffset(34, 34)
-local FireSlower = createButton("FireSlower", "+", 752)
+local FireSlower = createButton("FireSlower", "+", 794)
 FireSlower.Size = UDim2.fromOffset(34, 34)
-FireSlower.Position = UDim2.fromOffset(204, 714)
+FireSlower.Position = UDim2.fromOffset(204, 756)
 local FireIntervalInput = Instance.new("TextBox")
 FireIntervalInput.Name = "FireIntervalInput"
 FireIntervalInput.Size = UDim2.fromOffset(138, 34)
-FireIntervalInput.Position = UDim2.fromOffset(56, 714)
+FireIntervalInput.Position = UDim2.fromOffset(56, 756)
 FireIntervalInput.BackgroundColor3 = Theme.Surface
 FireIntervalInput.BorderSizePixel = 0
 FireIntervalInput.TextColor3 = Theme.Text
@@ -1324,7 +1447,7 @@ connect(FireFaster.Activated, function() setFireInterval(math.max(20, Settings.F
 connect(FireSlower.Activated, function() setFireInterval(math.min(200, Settings.FireIntervalMs + 10)) end)
 local WeaponStatus = Instance.new("TextLabel")
 WeaponStatus.Name = "WeaponStatus"
-WeaponStatus.Position = UDim2.fromOffset(12, 754)
+WeaponStatus.Position = UDim2.fromOffset(12, 796)
 WeaponStatus.Size = UDim2.new(1, -24, 0, 42)
 WeaponStatus.BackgroundTransparency = 1
 WeaponStatus.Text = "Hold fire to repeat; reload timing is game-controlled"
@@ -1819,7 +1942,7 @@ local function stopAutoKill(message, detail)
 end
 
 function ReloadRetreat.Begin(gun, now, manual)
-    if not Settings.ReloadVoid or ReloadRetreat.Cancelled[gun] or ReloadRetreat.Active then return true end
+    if not Settings.AutoKill or not Settings.ReloadVoid or ReloadRetreat.Cancelled[gun] or ReloadRetreat.Active then return true end
     local owned = VoidState == nil
     if owned then
         setVoid(true)
@@ -1887,7 +2010,7 @@ function ReloadRetreat.Update(character)
         ReloadRetreat.Active = nil
         return false
     end
-    if not Settings.ReloadVoid or active.Gun.Parent ~= character then
+    if not Settings.AutoKill or not Settings.ReloadVoid or active.Gun.Parent ~= character then
         ReloadRetreat.Finish()
         return false
     end
@@ -2248,7 +2371,7 @@ local function updateAutoKill(character)
         AutoStatus.Text = "Waiting for shot confirmation"
         return
     end
-    local callbackAim, aimMode = installWeaponAim()
+    local callbackAim, aimMode = installWeaponAim(now >= NextShotAt)
     aimMode = callbackAim and ("camera aimlock + " .. aimMode) or "camera aimlock"
     -- Normal Tool activation only. Weapon scripts determine actual damage.
     if now >= NextShotAt then
@@ -2271,6 +2394,7 @@ local function updateAutoKill(character)
 end
 
 RunService:BindToRenderStep(AimStepName, Enum.RenderPriority.Camera.Value + 1, function(dt)
+    RenderFrame = RenderFrame + 1
     if not releaseGun() then
         if Settings.AutoKill then stopAutoKill("Weapon release failed; stopped") end
         ManualFire.Held = false
@@ -2395,6 +2519,12 @@ function RuntimeDiagnostics.Snapshot()
         ObservedHealthLoss = CombatProgress.ObservedHealthLoss or 0,
         ObservedAmmoConsumed = CombatProgress.AmmoConsumed or 0,
         ObservedTargetDowned = CombatProgress.Downed == true,
+        Executor = ExecutorName,
+        PerformanceMode = Settings.PerformanceMode,
+        PerformanceProfile = Settings.PerformanceMode and "XENO-optimized" or "Normal",
+        Performance = { DrawingWrites = Perf.DrawingWrites, ESPUpdates = Perf.ESPUpdates, BoundsBuilds = Perf.BoundsBuilds,
+            BodyScans = Perf.BodyScans, GeometryTransforms = Perf.GeometryTransforms,
+            AimBindingReads = Perf.AimBindingReads, CameraSolves = Perf.CameraSolves },
         WeaponStatus = WeaponStatus.Text,
         Unloaded = Unloaded,
         Counters = counters,
@@ -2441,12 +2571,13 @@ for _, player in ipairs(Players:GetPlayers()) do
 end
 
 -- Re-read each character and the active camera so respawns/replacements recover.
-connect(RunService.Heartbeat, function()
+connect(RunService.Heartbeat, function(dt)
     Camera = workspace.CurrentCamera
     if PositionNeedsClamp and Camera then
         Panel.Position = clampPanelPosition(Panel.Position)
         PositionNeedsClamp = false
     end
+    Perf.ESPUpdates = Perf.ESPUpdates + 1
     for player, entry in pairs(Entries) do
         updatePlayer(player, entry)
     end

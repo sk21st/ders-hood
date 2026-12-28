@@ -44,7 +44,7 @@ Bindings save automatically when the executor's file APIs are available.
 They pause while typing, using the game menu, or choosing a new binding.
 
 Default bindings: ESP F1, names F2, Auto Kill F3, Aimlock F4, fly F, void T,
-Rapid Fire F5, Auto Reload F6, Reload Void F7, Combat Move F8, hide/show Right Ctrl,
+Rapid Fire F5, Auto Reload F6, Reload Void F7, Combat Move F8, Performance F10, hide/show Right Ctrl,
 and unload End. The separate **Hold to aim** binding
 defaults to RMB. Aimlock must be enabled before holding that binding to aim.
 The controls below describe these defaults; assigned keys replace them.
@@ -52,6 +52,16 @@ The controls below describe these defaults; assigned keys replace them.
 - **Player ESP** controls 12-edge player boxes and username tags. Boxes are
   calculated from R6/R15 body parts; weapons, accessories and effects are excluded.
 - **Show Names** controls tags separately from boxes.
+- **Performance** selects automatically on each run: XENO uses the optimized
+  profile; other executors, including an unknown executor, use Normal. F10 or
+  the panel toggle overrides the profile for this run. Both profiles preserve
+  full-rate ESP, exact coordinates, names, UI motion, and combat timing.
+  Both skip unchanged Drawing writes and compute exact body bounds using one
+  transform per limb instead of eight corner transforms. XENO additionally
+  caches direct body-part membership, invalidates it on parts entering/leaving,
+  and reduces idle aim-callback reads while checking again before due shots.
+  Positions, sizes and body-part names remain checked every ESP frame. Respawn,
+  profile changes, player departure and unload clear the cached listeners.
 - **Rapid Fire** starts ON every time the hub runs. Hold left-click to repeat
   normal Tool activation; release to stop. **Fire interval (ms)** defaults to
   20 ms and accepts 20–200 ms, with minus/plus controls and automatic saving.
@@ -68,9 +78,11 @@ The controls below describe these defaults; assigned keys replace them.
   shared with Auto Kill, respect an active reload, and retry at most once every
   three seconds. Turning this OFF also disables Auto Kill's reload requests.
   This is immediate reload requesting; the game controls refill timing.
-- **Reload Void** defaults ON. It parks the real character using the existing
-  void implementation before an automatic reload request, or when the game's
-  reload flag is observed. The local avatar/camera remain and the void button
+- **Reload Void** defaults ON and applies only while Auto Kill is enabled.
+  It parks the real character using the existing void implementation before an
+  Auto Kill reload request, or when the game's reload flag is observed during
+  Auto Kill. Normal auto reload keeps the character visible. Switching Auto Kill
+  off ends its temporary retreat. The local avatar/camera remain and the void button
   reads **RELOAD**. No automatic shots are sent while waiting. Ammo must be
   positive and the reload flag clear before returning and resuming fire.
   If void was already enabled, it stays enabled; Auto Kill then approaches its
@@ -261,8 +273,18 @@ These tests validate local logic with simulated APIs. They do not confirm live
 Ders Hood hits, kills, rendering, or server acceptance. S reported the standalone
 flight working in the new game. The integrated features still need a live check.
 
+The ESP benchmark simulates 20 visible avatars for 60 stationary and 60 moving
+frames after warmup. Before this optimization it made 61,200 Drawing writes in
+each phase. Both profiles now make zero stationary writes and 44,400 moving
+writes (27% fewer), with the same 12,000 projection calls in each phase. Normal
+retains 1,200 child-list scans per phase; XENO makes zero repeated scans after
+warmup. These are mock API counts, not measured FPS or a live XENO benchmark.
+
 `shared.DersHood.GetDiagnostics()` returns a local snapshot of target matching,
 weapon/ammo state, active aim callbacks, action counters, and the current status.
+`Executor`, `PerformanceMode`, and `PerformanceProfile` report runtime selection.
+`Performance` includes Drawing writes, ESP updates, body scans, geometry
+transforms, callback reads, and camera solves for comparing local runs.
 `ReloadRetreatActive` and `ReloadRetreatIssue` report reload retreat progress;
 `VoidPhase` is `reload` while it is active.
 `AimPart`, `ObservedTargetHealth`, `ObservedHealthLoss`, `ObservedAmmoConsumed`,

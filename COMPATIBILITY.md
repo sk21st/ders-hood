@@ -71,8 +71,10 @@ while void is parked; Auto Kill continues to own the void combat phase.
 Diagnostics include `RapidFire`, `AutoReload`, `WeaponStatus`,
 `Counters.ManualShotAttempts`, and `Counters.ManualReloadRequests`.
 
-Reload Void creates a temporary retreat before requesting a reload, or responds
-to the existing reload flag. It waits for ammo and reload completion, with a
+Reload Void applies only while Auto Kill is enabled. It creates a temporary
+retreat before an Auto Kill reload request, or responds to the existing reload
+flag during Auto Kill. Normal auto reload stays visible. Disabling Auto Kill
+ends its temporary retreat. It waits for ammo and reload completion, with a
 15-second timeout. It reuses user-enabled void instead of removing it afterward.
 Manual cancellation is remembered until the magazine refills. This relocation
 does not establish invulnerability and does not shorten server reload timing.

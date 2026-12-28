@@ -49,12 +49,19 @@ local function frame(x, y, z)
     return setmetatable({ Position = vector(x, y, z) }, Frame)
 end
 Frame.__mul = function(a, b)
-    local result = frame(a.Position.X + b.Position.X, a.Position.Y + b.Position.Y, a.Position.Z + b.Position.Z)
+    local result = frame(a.Position + a:VectorToWorldSpace(b.Position))
+    if a.BackVector or b.BackVector then
+        result.RightVector = a:VectorToWorldSpace(b.RightVector)
+        result.UpVector = a:VectorToWorldSpace(b.UpVector)
+        result.BackVector = a:VectorToWorldSpace(b.BackVector or vector(0,0,1))
+        result.LookVector = result.BackVector * -1
+    end
     result.AimedAt = a.AimedAt or b.AimedAt
     return result
 end
 Frame.LookVector = vector(0, 0, -1)
 Frame.RightVector = vector(1, 0, 0)
+Frame.UpVector = vector(0, 1, 0)
 Frame.Rotation = frame(0, 0, 0)
 function Frame:VectorToObjectSpace(direction)
     if not self.BackVector then return direction end
@@ -65,11 +72,20 @@ function Frame:VectorToWorldSpace(direction)
     if not self.BackVector then return direction end
     return self.RightVector*direction.X+self.UpVector*direction.Y+self.BackVector*direction.Z
 end
-function Frame:Inverse() return frame(-self.Position.X, -self.Position.Y, -self.Position.Z) end
+function Frame:Inverse()
+    local result = frame(self:VectorToObjectSpace(self.Position * -1))
+    if self.BackVector then
+        result.RightVector = vector(self.RightVector.X,self.UpVector.X,self.BackVector.X)
+        result.UpVector = vector(self.RightVector.Y,self.UpVector.Y,self.BackVector.Y)
+        result.BackVector = vector(self.RightVector.Z,self.UpVector.Z,self.BackVector.Z)
+        result.LookVector = result.BackVector * -1
+    end
+    return result
+end
 function Frame:PointToObjectSpace(point) return self:VectorToObjectSpace(point - self.Position) end
 
 local function character(z)
-    local model = { Parent = true }
+    local model = { Parent = true, ChildAdded = signal(), ChildRemoved = signal() }
     local function part(y)
         return {
             Position = vector(0, y, z), CFrame = frame(0, y, z), Size = vector(2, 2, 1),
@@ -128,6 +144,7 @@ local function character(z)
 end
 
 local Instances, Drawings = {}, {}
+local DrawingWriteCount = 0
 local Object = {}
 Object.__index = Object
 function Object:Destroy()
@@ -289,7 +306,11 @@ local environment = setmetatable({
     readfile = readFile, writefile = writeFile, isfile = isFile,
     Drawing = {
         new = function(kind)
-            local object = { kind = kind, TextBounds = vector(40, 20) }
+            local values = { kind = kind, TextBounds = vector(40, 20) }
+            local object = setmetatable({}, { __index=values, __newindex=function(_,key,value)
+                DrawingWriteCount=DrawingWriteCount+1
+                values[key]=value
+            end })
             function object:Remove()
                 assert(not self.removed, "Drawing removed twice")
                 self.removed = true
@@ -2745,6 +2766,10 @@ check("respawn clears held fire before a replacement character receives a gun", 
     unload()
 end)
 
+local function autoKillReloadWeapon()
+    setupWeapons()
+    return makeTool()
+end
 local function enableReloadRetreat()
     if find("ReloadVoidToggle").Text == "Reload Void: OFF" then find("ReloadVoidToggle").Activated:Fire() end
 end
@@ -2754,11 +2779,12 @@ check("reload retreat starts enabled and has a selectable F7 binding", function(
     assert(find("ReloadVoidKeybind").Text == "F7")
     unload()
 end)
-check("empty manual gun retreats before requesting reload and resumes only after completion", function()
-    local gun=manualWeapon()
+check("Auto Kill retreats before reload and resumes only after completion", function()
+    local gun=autoKillReloadWeapon()
     enableReloadRetreat()
-    holdFire()
     render()
+    Clock=Clock+0.2
+    render(); render()
     assert(gun.activations == 1)
     gun.Ammo.Value=0
     render()
@@ -2778,6 +2804,8 @@ check("empty manual gun retreats before requesting reload and resumes only after
     assert(proxy.destroyed and find("VoidToggle").Text == "Void (T): OFF")
     assert(model.HumanoidRootPart.Position.X == 0)
     render()
+    Clock=Clock+0.2
+    render(); render()
     assert(gun.activations == 2)
     releaseFire()
     unload()
@@ -2808,7 +2836,7 @@ check("user-enabled void stays enabled across Auto Kill reload retreats", functi
     unload()
 end)
 check("native reload state retreats even when automatic reload requests are disabled", function()
-    local gun=manualWeapon()
+    local gun=autoKillReloadWeapon()
     enableReloadRetreat()
     find("AutoReloadToggle").Activated:Fire()
     localPlayer.Character.BodyEffects=effects({ Reload=true })
@@ -2820,7 +2848,7 @@ check("native reload state retreats even when automatic reload requests are disa
     unload()
 end)
 check("manual void cancellation is respected until the magazine refills", function()
-    local gun=manualWeapon()
+    local gun=autoKillReloadWeapon()
     enableReloadRetreat()
     gun.Ammo.Value=0
     render()
@@ -2837,7 +2865,7 @@ check("manual void cancellation is respected until the magazine refills", functi
     unload()
 end)
 check("a reload timeout returns the avatar and stops automatic reload retries", function()
-    local gun=manualWeapon()
+    local gun=autoKillReloadWeapon()
     enableReloadRetreat()
     gun.Ammo.Value=0
     render()
@@ -2854,7 +2882,7 @@ check("a reload timeout returns the avatar and stops automatic reload retries", 
     unload()
 end)
 check("unequipping during a reload retreat restores normal camera control", function()
-    local gun=manualWeapon()
+    local gun=autoKillReloadWeapon()
     enableReloadRetreat()
     gun.Ammo.Value=0
     render()
@@ -2867,7 +2895,7 @@ check("unequipping during a reload retreat restores normal camera control", func
     unload()
 end)
 check("position corrections during reload retreat are preserved", function()
-    local gun=manualWeapon()
+    local gun=autoKillReloadWeapon()
     enableReloadRetreat()
     gun.Ammo.Value=0
     render()
@@ -2879,7 +2907,7 @@ check("position corrections during reload retreat are preserved", function()
     unload()
 end)
 check("reload errors unwind an automatically created retreat", function()
-    local gun=manualWeapon()
+    local gun=autoKillReloadWeapon()
     enableReloadRetreat()
     gun.Ammo.Value=0
     local reload=reloadRemote.FireServer
@@ -2887,12 +2915,12 @@ check("reload errors unwind an automatically created retreat", function()
     render()
     assert(find("VoidToggle").Text == "Void (T): OFF")
     assert(localPlayer.Character.lastClone.destroyed)
-    assert(find("AutoReloadToggle").Text == "Auto Reload: OFF")
+    assert(find("AutoKillToggle").Text == "Auto Kill (test): OFF")
     reloadRemote.FireServer=reload
     unload()
 end)
 check("unload removes an active reload retreat and returns the real character", function()
-    local gun=manualWeapon()
+    local gun=autoKillReloadWeapon()
     enableReloadRetreat()
     gun.Ammo.Value=0
     render()
@@ -2904,7 +2932,7 @@ check("unload removes an active reload retreat and returns the real character", 
 end)
 
 check("failed reload retreat setup stops requests without repeated clone attempts", function()
-    local gun=manualWeapon()
+    local gun=autoKillReloadWeapon()
     enableReloadRetreat()
     gun.Ammo.Value=0
     local model=localPlayer.Character
@@ -2919,7 +2947,7 @@ check("failed reload retreat setup stops requests without repeated clone attempt
     unload()
 end)
 check("respawn during reload retreat cleans up without moving the departing character", function()
-    local gun=manualWeapon()
+    local gun=autoKillReloadWeapon()
     enableReloadRetreat()
     gun.Ammo.Value=0
     render()
@@ -2935,7 +2963,7 @@ check("respawn during reload retreat cleans up without moving the departing char
     unload()
 end)
 check("disabling reload void ends only its automatically created retreat", function()
-    local gun=manualWeapon()
+    local gun=autoKillReloadWeapon()
     enableReloadRetreat()
     gun.Ammo.Value=0
     render()
@@ -3534,6 +3562,258 @@ check("1000 flight speed loads, moves, clamps, and persists across runs", functi
     unload()
     run()
     assert(find("FlySpeedInput").Text == "1000" and find("FlyToggle").Text == "Fly (F): OFF")
+    unload()
+end)
+
+local function benchmarkESP(executorName)
+    environment.identifyexecutor = function() return executorName end
+    localPlayer.Character=character(20)
+    remotePlayer.Character=character(20)
+    fresh()
+    local avatars={ remotePlayer.Character }
+    local added={}
+    for index=1,19 do
+        local player={ Name="Perf"..index, Character=character(20) }
+        table.insert(added,player)
+        table.insert(avatars,player.Character)
+        players.PlayerAdded:Fire(player)
+    end
+    local childReads,projections=0,0
+    local bones={ "UpperTorso","LowerTorso","LeftUpperArm","LeftLowerArm","LeftHand",
+        "RightUpperArm","RightLowerArm","RightHand","LeftUpperLeg","LeftLowerLeg","LeftFoot",
+        "RightUpperLeg","RightLowerLeg","RightFoot" }
+    for _,model in ipairs(avatars) do
+        local parts={ model.Head, model.HumanoidRootPart }
+        for index,name in ipairs(bones) do
+            table.insert(parts,{ Name=name, Parent=model, Position=vector(0,index%4,20),
+                CFrame=frame(0,index%4,20), Size=vector(2,2,1), IsA=function(_,kind) return kind=="BasePart" end })
+        end
+        model.GetChildren=function() childReads=childReads+1; return parts end
+        model.benchmarkParts=parts
+    end
+    local cam=environment.workspace.CurrentCamera
+    local project=cam.WorldToViewportPoint
+    cam.WorldToViewportPoint=function(self,point) projections=projections+1; return project(self,point) end
+    local function frames(count,moving)
+        for _=1,count do
+            if moving then
+                for _,model in ipairs(avatars) do
+                    for _,part in ipairs(model.benchmarkParts) do
+                        part.Position=part.Position+vector(1,0,0)
+                        part.CFrame=frame(part.Position)
+                    end
+                end
+            end
+            Clock=Clock+1/60
+            runService.Heartbeat:Fire(1/60)
+        end
+    end
+    frames(15,false)
+    local writes0,reads0,proj0=DrawingWriteCount,childReads,projections
+    frames(60,false)
+    local stationary={writes=DrawingWriteCount-writes0,bounds=childReads-reads0,projections=projections-proj0}
+    writes0,reads0,proj0=DrawingWriteCount,childReads,projections
+    frames(60,true)
+    local moving={writes=DrawingWriteCount-writes0,bounds=childReads-reads0,projections=projections-proj0}
+    print(string.format("ESP_BENCH %s stationary writes=%d scans=%d projections=%d; moving writes=%d scans=%d projections=%d",
+        executorName,stationary.writes,stationary.bounds,stationary.projections,moving.writes,moving.bounds,moving.projections))
+    cam.WorldToViewportPoint=project
+    for _,player in ipairs(added) do players.PlayerRemoving:Fire(player) end
+    unload()
+    environment.identifyexecutor = nil
+    assert(stationary.writes == 0)
+    assert(moving.writes <= 44400)
+    assert(stationary.projections == 12000 and moving.projections == 12000, "full-rate ESP preserved")
+    local scans = executorName == "Xeno" and 0 or 1200
+    assert(stationary.bounds == scans and moving.bounds == scans)
+end
+check("normal ESP preserves full-rate geometry with fewer native writes", function()
+    benchmarkESP("NormalTest")
+end)
+check("XENO ESP caches membership while preserving full-rate geometry", function()
+    benchmarkESP("Xeno")
+end)
+
+check("executor profiles detect XENO without leaking saved mode to other executors", function()
+    for _,name in ipairs({ "Xeno", "XENO v1.2", "xeno", "NormalTest", "Xenon" }) do
+        environment.identifyexecutor = function() return name end
+        fresh({Version=1,Settings={PerformanceMode=true}})
+        local snapshot=environment.shared.DersHood.GetDiagnostics()
+        assert(snapshot.Executor == name)
+        assert(snapshot.PerformanceMode == (name ~= "NormalTest" and name ~= "Xenon"))
+        unload()
+    end
+    environment.identifyexecutor=nil
+end)
+check("missing and failing executor identity APIs retain working defaults", function()
+    environment.identifyexecutor=function() error("unavailable") end
+    environment.getexecutorname=function() return "Xeno" end
+    fresh()
+    assert(environment.shared.DersHood.GetDiagnostics().PerformanceMode)
+    environment.getexecutorname=function() return {} end
+    fresh()
+    assert(environment.shared.DersHood.GetDiagnostics().Executor == "Unknown")
+    assert(not environment.shared.DersHood.GetDiagnostics().PerformanceMode)
+    environment.identifyexecutor,environment.getexecutorname=nil,nil
+    fresh()
+    assert(environment.shared.DersHood.GetDiagnostics().Executor == "Unknown")
+    unload()
+end)
+check("performance binding overrides this run and autodetection resets it next run", function()
+    environment.identifyexecutor=function() return "Xeno" end
+    fresh()
+    assert(find("PerformanceModeKeybind").Text == "F10")
+    pressKey("F10")
+    assert(not environment.shared.DersHood.GetDiagnostics().PerformanceMode)
+    local payload=saved()
+    fresh(payload)
+    assert(environment.shared.DersHood.GetDiagnostics().PerformanceMode)
+    environment.identifyexecutor=nil
+    unload()
+end)
+check("XENO membership invalidates on added removed and renamed body parts", function()
+    environment.identifyexecutor=function() return "Xeno" end
+    remotePlayer.Character=character(20)
+    fresh()
+    local model=remotePlayer.Character
+    local parts={model.Head,model.HumanoidRootPart}
+    model.GetChildren=function() return parts end
+    tick()
+    local before=environment.shared.DersHood.GetDiagnostics().Performance.BodyScans
+    local limb={Name="Effect",Parent=model,CFrame=frame(8,0,20),Position=vector(8,0,20),Size=vector(2,2,1),
+        IsA=function(_,kind) return kind=="BasePart" end}
+    parts[#parts+1]=limb
+    model.ChildAdded:Fire(limb)
+    tick()
+    local x=Drawings[#Drawings-12].To.X
+    limb.Name="RightHand"
+    tick()
+    assert(Drawings[#Drawings-12].To.X > x)
+    local wide=Drawings[#Drawings-12].To.X
+    limb.Size=vector(4,2,1)
+    tick()
+    assert(Drawings[#Drawings-12].To.X > wide, "size changes apply immediately")
+    limb.Parent=nil
+    table.remove(parts)
+    model.ChildRemoved:Fire(limb)
+    tick()
+    assert(Drawings[#Drawings-12].To.X == x)
+    assert(environment.shared.DersHood.GetDiagnostics().Performance.BodyScans == before+2)
+    environment.identifyexecutor=nil
+    unload()
+end)
+check("XENO character listeners disconnect on respawn profile change departure and unload", function()
+    environment.identifyexecutor=function() return "Xeno" end
+    remotePlayer.Character=character(20)
+    fresh()
+    tick()
+    local old=remotePlayer.Character
+    local function disconnected(model)
+        for _,event in ipairs({model.ChildAdded,model.ChildRemoved}) do
+            for _,connection in ipairs(event.listeners) do assert(not connection.Connected) end
+        end
+    end
+    remotePlayer.Character=character(30)
+    tick()
+    disconnected(old)
+    pressKey("F10"); tick()
+    disconnected(remotePlayer.Character)
+    pressKey("F10"); tick()
+    players.PlayerRemoving:Fire(remotePlayer)
+    disconnected(remotePlayer.Character)
+    players.PlayerAdded:Fire(remotePlayer); tick()
+    unload()
+    disconnected(remotePlayer.Character)
+    environment.identifyexecutor=nil
+end)
+check("analytical bounds match corner geometry for rotated root and limbs in both profiles", function()
+    for _,name in ipairs({"NormalTest","Xeno"}) do
+        environment.identifyexecutor=function() return name end
+        remotePlayer.Character=character(20)
+        fresh()
+        local model=remotePlayer.Character
+        local function yaw(position,angle)
+            local result=frame(position)
+            local c,s=math.cos(angle),math.sin(angle)
+            result.RightVector,result.UpVector,result.BackVector=vector(c,0,-s),vector(0,1,0),vector(s,0,c)
+            result.LookVector=result.BackVector*-1
+            return result
+        end
+        model.HumanoidRootPart.CFrame=yaw(vector(0,0,20),0.4)
+        model.Head.CFrame=yaw(vector(1.25,3,20),1.1)
+        model.Head.Position=model.Head.CFrame.Position
+        local low,high=vector(math.huge,math.huge,math.huge),vector(-math.huge,-math.huge,-math.huge)
+        for _,part in ipairs({model.Head}) do
+            for _,x in ipairs({-1,1}) do for _,y in ipairs({-1,1}) do for _,z in ipairs({-1,1}) do
+                local half=part.Size/2
+                local point=model.HumanoidRootPart.CFrame:PointToObjectSpace((part.CFrame*frame(x*half.X,y*half.Y,z*half.Z)).Position)
+                low=vector(math.min(low.X,point.X),math.min(low.Y,point.Y),math.min(low.Z,point.Z))
+                high=vector(math.max(high.X,point.X),math.max(high.Y,point.Y),math.max(high.Z,point.Z))
+            end end end
+        end
+        tick()
+        local expected=model.HumanoidRootPart.CFrame*frame(low)
+        local projected=environment.workspace.CurrentCamera:WorldToViewportPoint(expected.Position)
+        assert(math.abs(Drawings[#Drawings-12].From.X-projected.X)<0.000001)
+        assert(math.abs(Drawings[#Drawings-12].From.Y-projected.Y)<0.000001)
+        local counts=environment.shared.DersHood.GetDiagnostics().Performance
+        assert(counts.BoundsBuilds==1 and counts.GeometryTransforms==1)
+        unload()
+    end
+    environment.identifyexecutor=nil
+end)
+check("XENO callback polling skips idle rereads and rebinds before a due shot", function()
+    environment.identifyexecutor=function() return "Xeno" end
+    setupWeapons()
+    tool=makeTool()
+    render()
+    Clock=Clock+0.2
+    render(); render()
+    assert(tool.activations==1)
+    local before=environment.shared.DersHood.GetDiagnostics().Performance
+    for _=1,5 do Clock=Clock+0.001; render() end
+    local idle=environment.shared.DersHood.GetDiagnostics().Performance
+    assert(idle.AimBindingReads==before.AimBindingReads)
+    local replacement=function() return "new handler" end
+    aimRemote.OnClientInvoke=replacement
+    Clock=Clock+0.051
+    render()
+    local after=environment.shared.DersHood.GetDiagnostics().Performance
+    assert(after.AimBindingReads==idle.AimBindingReads+2)
+    assert(tool.activations==2 and aimRemote.OnClientInvoke~=replacement)
+    assert(after.CameraSolves-idle.CameraSolves==1, "duplicate camera solves are skipped within the frame")
+    assert(aimRemote.OnClientInvoke("Other")=="new handler")
+    unload()
+    aimRemote.OnClientInvoke=originalAim
+    environment.identifyexecutor=nil
+end)
+check("normal auto reload and native reload never start automatic void", function()
+    local gun=manualWeapon()
+    enableReloadRetreat()
+    local model=localPlayer.Character
+    local start=model.HumanoidRootPart.Position
+    local view=environment.workspace.CurrentCamera.CameraSubject
+    gun.Ammo.Value=0
+    render()
+    assert(#reloadRemote.requests==1 and model.lastClone==nil)
+    assert(model.HumanoidRootPart.Position==start and environment.workspace.CurrentCamera.CameraSubject==view)
+    assert(not environment.shared.DersHood.GetDiagnostics().ReloadRetreatActive)
+    model.BodyEffects=effects({Reload=true})
+    render()
+    assert(model.lastClone==nil and find("VoidToggle").Text=="Void (T): OFF")
+    unload()
+end)
+check("disabling Auto Kill ends its reload retreat without waiting for ammo", function()
+    local gun=autoKillReloadWeapon()
+    enableReloadRetreat()
+    gun.Ammo.Value=0
+    render()
+    local proxy=localPlayer.Character.lastClone
+    assert(environment.shared.DersHood.GetDiagnostics().ReloadRetreatActive)
+    find("AutoKillToggle").Activated:Fire()
+    render()
+    assert(proxy.destroyed and not environment.shared.DersHood.GetDiagnostics().ReloadRetreatActive)
+    assert(find("VoidToggle").Text=="Void (T): OFF")
     unload()
 end)
 
