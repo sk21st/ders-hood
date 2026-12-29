@@ -49,6 +49,21 @@ may see and hit the real character. `COMBAT` does not establish invisibility.
 Stopping Auto Kill parks the real character again; rejected approaches stop
 both features without overriding the corrected position.
 
+Parked void now advances once per second through eight bounded positions, and
+each combat retreat advances one position. Each hop shifts 128 studs in Z;
+four repeating depth levels descend in 64-stud steps. Initial depth aims for
+256 studs below the original root, with the depth band raised as needed to
+keep at least 128 studs above `Workspace.FallenPartsDestroyHeight`. The property
+is read without changing the place's destruction settings; see the
+[Workspace reference](https://create.roblox.com/docs/reference/engine/classes/Workspace#FallenPartsDestroyHeight).
+Combat and pending shot windows suspend idle hops. A stalled frame performs
+one hop and schedules the next for a second later. Each successful move updates
+the expected root position used by correction checks. Failed movement stops
+void without returning the real character over the corrected position.
+`VoidParkStep` reports the slot, and `VoidParkedPosition` is a JSON-compatible
+table of X/Y/Z coordinates. Proxy movement, camera follow, and the 100 ms shot
+window remain independent of parked relocation.
+
 Void walking now delegates movement and jumping to the unanchored local
 Humanoid, preserving copied body collisions and native gravity instead of
 moving an anchored copy across an artificial floor. Movement settings follow

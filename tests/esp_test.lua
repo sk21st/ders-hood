@@ -4144,7 +4144,8 @@ check("void cooldown waits remain parked and do not send catch-up shots", functi
     model.BodyEffects = effects({ GunFiring = true })
     Clock = Clock + 2
     render(); render()
-    assert(model.HumanoidRootPart.Position == parked and gun.activations == 1)
+    assert((model.HumanoidRootPart.Position - parked).Magnitude > 1 and gun.activations == 1)
+    assert((model.HumanoidRootPart.Position - environment.shared.DersHood.GetDiagnostics().VoidParkedPosition).Magnitude < 0.001)
     model.BodyEffects = nil
     render()
     assert(model.HumanoidRootPart.Position.X ~= 10000 and gun.activations == 1)
@@ -4350,6 +4351,101 @@ check("an immediate reload completion cannot erase the shot retreat gap", functi
     Clock = Clock + 0.051
     render()
     assert(gun.activations == 2)
+    unload()
+end)
+
+check("successive combat retreats advance to deeper parking positions", function()
+    local gun, model = beginVoidShot()
+    local firstPark
+    for shot = 1, 2 do
+        gun.Ammo.Value = 6 - shot
+        Clock = Clock + 0.101
+        render()
+        local position = model.HumanoidRootPart.Position
+        local diagnostics = environment.shared.DersHood.GetDiagnostics()
+        assert(diagnostics.VoidParkStep == shot and not diagnostics.VoidShotPending)
+        assert(position.X == 10000 and gun.activations == shot)
+        if firstPark then
+            assert(position.Y == firstPark.Y - 64 and position.Z == firstPark.Z + 128)
+        else
+            firstPark = position
+            Clock = Clock + 0.051
+            render()
+            Clock = Clock + 0.051
+            render()
+            assert(gun.activations == 2)
+        end
+    end
+    assert(not model.lastClone.destroyed)
+    unload()
+end)
+
+check("idle void repeatedly descends through bounded parking positions without moving its proxy", function()
+    manualWeapon()
+    environment.workspace.FallenPartsDestroyHeight = -1000
+    pressT()
+    local model = localPlayer.Character
+    local proxy = model.lastClone
+    local proxyPosition = proxy.HumanoidRootPart.Position
+    local initial = model.HumanoidRootPart.Position
+    local previous = initial
+    for step = 1, 16 do
+        Clock = Clock + 1.001
+        render()
+        local position = model.HumanoidRootPart.Position
+        local diagnostics = environment.shared.DersHood.GetDiagnostics()
+        assert((position - previous).Magnitude > 1 and position.Y > -1000 + 128)
+        if step % 4 ~= 0 then assert(position.Y == previous.Y - 64) end
+        assert(diagnostics.Void and diagnostics.VoidParkStep == step % 8)
+        assert((position - diagnostics.VoidParkedPosition).Magnitude < 0.001)
+        assert((proxy.HumanoidRootPart.Position - proxyPosition).Magnitude < 0.001 and not proxy.destroyed)
+        assert(environment.workspace.CurrentCamera.CameraSubject == proxy.Humanoid)
+        render()
+        assert(model.HumanoidRootPart.Position == position, "Parking moved more than once per interval")
+        previous = position
+    end
+    assert((model.HumanoidRootPart.Position - initial).Magnitude < 0.001)
+    Clock = Clock + 30
+    render()
+    assert(environment.shared.DersHood.GetDiagnostics().VoidParkStep == 1, "A frame stall caused catch-up moves")
+    pressT()
+    assert((model.HumanoidRootPart.Position - proxyPosition).Magnitude < 0.001 and proxy.destroyed)
+    environment.workspace.FallenPartsDestroyHeight = nil
+    unload()
+end)
+
+check("void parking respects raised destruction heights and restarts its cycle on reenable", function()
+    manualWeapon()
+    environment.workspace.FallenPartsDestroyHeight = 500
+    pressT()
+    local model = localPlayer.Character
+    for _ = 1, 4 do
+        assert(model.HumanoidRootPart.Position.Y > 500 + 128)
+        Clock = Clock + 1.001
+        render()
+    end
+    pressT(); pressT()
+    assert(environment.shared.DersHood.GetDiagnostics().VoidParkStep == 0)
+    assert(model.HumanoidRootPart.Position.Y > 500 + 128)
+    environment.workspace.FallenPartsDestroyHeight = nil
+    unload()
+end)
+
+check("idle parking failures stop void and Auto Kill without moving the real character", function()
+    manualWeapon()
+    pressT()
+    local model = localPlayer.Character
+    local position = model.HumanoidRootPart.Position
+    local pivotTo = model.PivotTo
+    model.PivotTo = function() error("Idle parking rejected") end
+    find("AutoKillToggle").Activated:Fire()
+    Clock = Clock + 1.001
+    assert(pcall(render))
+    local diagnostics = environment.shared.DersHood.GetDiagnostics()
+    assert(not diagnostics.Void and not diagnostics.AutoKill)
+    assert(diagnostics.VoidIssue:find("Idle parking rejected", 1, true))
+    assert(model.HumanoidRootPart.Position == position and model.lastClone.destroyed)
+    model.PivotTo = pivotTo
     unload()
 end)
 

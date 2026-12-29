@@ -141,8 +141,13 @@ The controls below describe these defaults; assigned keys replace them.
   new prefix matches do not steal the selection. Changing the target field or
   restarting Auto Kill starts a new selection. A downed/dead target, respawn, or
   departure stops the run; standing up does not restart it automatically.
-- **Void (T)** moves the real character 10,000 studs sideways in X/Z and 1,000
-  studs up, while a local-only avatar copy remains in the original area.
+- **Void (T)** moves the real character 10,000 studs sideways in X/Z and aims
+  for a parking height 256 studs below its starting position. Parking stays
+  above `Workspace.FallenPartsDestroyHeight` with at least 128 studs of clearance.
+  While parked, it shifts 128 studs sideways and descends 64 studs once per
+  second. It cycles eight positions across four depth levels, restarting the
+  descent after each fourth hop. Each combat retreat also advances the cycle.
+  A local-only avatar copy remains in the original area.
   WASD/native movement input drives the copy's Humanoid, and Space jumps. Roblox's normal
   camera follows its Humanoid, preserving mouse-look, zoom and native shift-lock
   behavior instead of pinning the view. T returns the real character to the
@@ -155,8 +160,8 @@ The controls below describe these defaults; assigned keys replace them.
   Fly and void can remain enabled together. Entering void transfers active
   flight to the copy; leaving void transfers it back to the real character.
   F toggles flight without leaving void. Space rises and Left Ctrl descends
-  while flying. The real character stays parked while the copy moves, except
-  during the existing combat phase. Corrections stop both void and flight.
+  while flying. The real character cycles parking positions while the copy
+  moves, except during combat. Corrections stop both void and flight.
   Auto Kill can run with void enabled. The local avatar/camera remain, while
   the real character approaches the target to shoot. The button reads
   **COMBAT** during approach, **SHOT** while awaiting shot feedback, and
@@ -174,7 +179,10 @@ The controls below describe these defaults; assigned keys replace them.
   both features and preserves the corrected position.
   Movement pauses while the window is unfocused or a binding is being selected.
   `shared.DersHood.GetDiagnostics().VoidIssue` reports the last runtime/setup
-  failure. These checks recover local state; they do not establish invisibility
+  failure. `VoidParkStep` and `VoidParkedPosition` report the current parking
+  slot and coordinates. Parking hops pause throughout combat and the full
+  100 ms shot window; frame stalls produce one hop rather than catch-up moves.
+  These checks recover local state; they do not establish invisibility
   or prevent server corrections.
 - **Unload**, or End, removes the UI, drawings, flight constraints, input
   listeners, and render callbacks.
