@@ -64,6 +64,23 @@ void without returning the real character over the corrected position.
 table of X/Y/Z coordinates. Proxy movement, camera follow, and the 100 ms shot
 window remain independent of parked relocation.
 
+The proxy has an embedded movement animation controller because its copied
+`Animate` script is removed with other character scripts. The controller reads
+existing `Animation` IDs from the real character's `Animate` configuration and
+uses the proxy Humanoid's `Animator` after the proxy is parented to Workspace.
+Tracks load lazily, use Idle/Movement priority, blend state transitions, and
+adjust movement playback speed without restarting every frame. Jump is a
+one-shot; fall, climb, swim, swim-idle, seated, and locomotion states follow the
+proxy's Humanoid. Flight uses idle. No animation IDs or scripts are downloaded.
+See Roblox's [animation playback guide](https://create.roblox.com/docs/animation/using).
+Cleanup stops and destroys loaded tracks and temporary Animation objects while
+leaving the original character's controller untouched. Missing configurations
+and loading/playback failures appear in `VoidAnimationIssue`; failed loads do
+not retry every frame or stop proxy movement. `VoidAnimation` reports the active
+movement state. Custom script-only animation selection and emote logic are not
+recreated. Mock tests cover movement states, flight, parking, errors, and cleanup;
+live rig rendering and asset permissions still need an in-game check.
+
 Void walking now delegates movement and jumping to the unanchored local
 Humanoid, preserving copied body collisions and native gravity instead of
 moving an anchored copy across an artificial floor. Movement settings follow

@@ -371,7 +371,9 @@ local environment = setmetatable({
         },
         RenderPriority = { Camera = { Value = 200 } },
         KeyCode = setmetatable({}, { __index = function(_, key) return key end }),
-        HumanoidStateType = { Physics = "Physics", GettingUp = "GettingUp" },
+        HumanoidStateType = { Physics = "Physics", GettingUp = "GettingUp", Jumping = "Jumping",
+            Freefall = "Freefall", Climbing = "Climbing", Swimming = "Swimming", Seated = "Seated" },
+        AnimationPriority = { Idle = "Idle", Movement = "Movement" },
         ActuatorRelativeTo = { World = "World" },
         VelocityConstraintMode = { Vector = "Vector" },
         OrientationAlignmentMode = { OneAttachment = "OneAttachment" },
@@ -3988,6 +3990,159 @@ check("void proxy flight survives real-character combat approaches", function()
     assert(find("DersHoodFlyVelocity").Parent == proxy.HumanoidRootPart)
     physics()
     unload()
+end)
+
+local function animatedVoidCharacter()
+    manualWeapon()
+    local model = localPlayer.Character
+    local configuration = {}
+    for _, name in ipairs({ "idle", "walk", "run", "jump", "fall", "climb", "swim", "swimidle", "sit" }) do
+        local animation = { AnimationId = "fixture:" .. name, IsA = function(_, kind) return kind == "Animation" end }
+        configuration[name] = { GetDescendants = function() return { animation } end,
+            IsA = function() return false end }
+    end
+    model.Animate = { FindFirstChild = function(_, name) return configuration[name] end }
+    local animator = { Parent = true, tracks = {}, loads = 0 }
+    function animator:GetPlayingAnimationTracks() return {} end
+    function animator:LoadAnimation(animation)
+        self.loads = self.loads + 1
+        if self.reject == animation.AnimationId then error("Animation load rejected") end
+        local track = { Animation = animation, IsPlaying = false, plays = 0, stops = 0 }
+        function track:Play(_, _, speed) self.IsPlaying = true; self.Speed = speed; self.plays = self.plays + 1 end
+        function track:Stop() self.IsPlaying = false; self.stops = self.stops + 1 end
+        function track:AdjustSpeed(speed) self.Speed = speed end
+        function track:Destroy() self.destroyed = true end
+        self.tracks[animation.AnimationId] = track
+        return track
+    end
+    local clone = model.Clone
+    model.Clone = function(self)
+        local proxy = clone(self)
+        proxy.Humanoid.Animator = animator
+        function proxy.Humanoid:FindFirstChildOfClass(name) return self[name] end
+        function proxy.Humanoid:GetState() return self.state end
+        return proxy
+    end
+    pressT()
+    return model, model.lastClone, animator
+end
+
+check("void plays configured idle walking and running animations without restarting each frame", function()
+    local model, proxy, animator = animatedVoidCharacter()
+    render()
+    local idle = animator.tracks["fixture:idle"]
+    assert(idle and idle.IsPlaying and idle.Looped and idle.Priority == "Idle", "Void has no idle animation controller")
+    render(); render()
+    assert(idle.plays == 1 and animator.loads == 1)
+    model.Humanoid.MoveDirection = vector(1, 0, 0)
+    render()
+    local walk = animator.tracks["fixture:walk"]
+    assert(walk and walk.IsPlaying and not idle.IsPlaying and walk.Priority == "Movement")
+    model.Humanoid.WalkSpeed = 32
+    render()
+    local run = animator.tracks["fixture:run"]
+    assert(run and run.IsPlaying and run.Speed == 2 and not walk.IsPlaying)
+    model.Humanoid.MoveDirection = vector(0, 0, 0)
+    render()
+    assert(idle.IsPlaying and not run.IsPlaying and not proxy.destroyed)
+    unload()
+    for _, track in pairs(animator.tracks) do
+        assert(track.destroyed and not track.IsPlaying and track.Animation.destroyed)
+    end
+end)
+
+check("void animations follow proxy jump fall climb swim and seated states", function()
+    local model, proxy, animator = animatedVoidCharacter()
+    render()
+    proxy.Humanoid.state = "Jumping"
+    render()
+    local jump = animator.tracks["fixture:jump"]
+    assert(jump and jump.IsPlaying and not jump.Looped)
+    jump.IsPlaying = false
+    render(); render()
+    assert(jump.plays == 1, "A completed jump animation restarted in the same state")
+    proxy.Humanoid.state = "Freefall"
+    render()
+    assert(animator.tracks["fixture:fall"].IsPlaying)
+    proxy.Humanoid.state = "Climbing"
+    proxy.HumanoidRootPart.AssemblyLinearVelocity = vector(0, 6, 0)
+    render()
+    assert(animator.tracks["fixture:climb"].IsPlaying and animator.tracks["fixture:climb"].Speed == 0.5)
+    proxy.Humanoid.state = "Swimming"
+    render()
+    assert(animator.tracks["fixture:swimidle"].IsPlaying)
+    model.Humanoid.MoveDirection = vector(1, 0, 0)
+    render()
+    assert(animator.tracks["fixture:swim"].IsPlaying)
+    proxy.Humanoid.state = "Seated"
+    render()
+    assert(animator.tracks["fixture:sit"].IsPlaying)
+    proxy.Humanoid.state = "Jumping"
+    render()
+    assert(jump.IsPlaying and jump.plays == 2)
+    unload()
+end)
+
+check("void flight and moving parking retain the proxy animation controller", function()
+    local model, proxy, animator = animatedVoidCharacter()
+    model.Humanoid.MoveDirection = vector(1, 0, 0)
+    render()
+    assert(animator.tracks["fixture:walk"].IsPlaying)
+    pressKey("F")
+    render()
+    assert(animator.tracks["fixture:idle"].IsPlaying and not animator.tracks["fixture:walk"].IsPlaying)
+    Clock = Clock + 1.001
+    render()
+    assert(environment.shared.DersHood.GetDiagnostics().VoidParkStep == 1)
+    assert(animator.tracks["fixture:idle"].IsPlaying and not proxy.destroyed)
+    pressKey("F")
+    render()
+    assert(animator.tracks["fixture:walk"].IsPlaying)
+    unload()
+end)
+
+check("failed void animation loads report once and preserve movement and idle", function()
+    local model, proxy, animator = animatedVoidCharacter()
+    render()
+    animator.reject = "fixture:walk"
+    model.Humanoid.MoveDirection = vector(1, 0, 0)
+    local position = proxy.HumanoidRootPart.Position
+    render(); render()
+    assert(animator.loads == 2 and animator.tracks["fixture:idle"].IsPlaying)
+    assert((proxy.HumanoidRootPart.Position - position).Magnitude > 0)
+    local diagnostics = environment.shared.DersHood.GetDiagnostics()
+    assert(diagnostics.Void and diagnostics.VoidAnimationIssue:find("Animation load rejected", 1, true))
+    unload()
+end)
+
+check("void animation update errors clean up tracks without breaking the render loop", function()
+    local _, proxy, animator = animatedVoidCharacter()
+    render()
+    local idle = animator.tracks["fixture:idle"]
+    idle.IsPlaying = false
+    idle.Play = function() error("Animation playback rejected") end
+    assert(pcall(render))
+    local diagnostics = environment.shared.DersHood.GetDiagnostics()
+    assert(diagnostics.Void and diagnostics.VoidAnimationIssue:find("Animation playback rejected", 1, true))
+    assert(idle.destroyed and idle.Animation.destroyed and not proxy.destroyed)
+    assert(pcall(render))
+    unload()
+end)
+
+check("leaving void and respawning destroy proxy tracks without touching the real character", function()
+    for _, mode in ipairs({ "toggle", "respawn" }) do
+        local model, proxy, animator = animatedVoidCharacter()
+        render()
+        local parked = model.HumanoidRootPart.Position
+        if mode == "toggle" then pressT() else localPlayer.CharacterRemoving:Fire(model) end
+        assert(proxy.destroyed and not environment.shared.DersHood.GetDiagnostics().Void)
+        for _, track in pairs(animator.tracks) do
+            assert(track.destroyed and not track.IsPlaying and track.Animation.destroyed)
+        end
+        if mode == "respawn" then assert(model.HumanoidRootPart.Position == parked) end
+        assert(model.Animate and not model.Animate.destroyed)
+        unload()
+    end
 end)
 
 check("failed void setup preserves existing flight and removes cloned flight resources", function()

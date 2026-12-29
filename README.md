@@ -148,6 +148,14 @@ The controls below describe these defaults; assigned keys replace them.
   second. It cycles eight positions across four depth levels, restarting the
   descent after each fourth hop. Each combat retreat also advances the cycle.
   A local-only avatar copy remains in the original area.
+  An embedded animation controller plays the character's configured idle, walk,
+  run, jump, fall, climb, swim, swim-idle, and seated animations on the copy.
+  It reads animation IDs from the real character's `Animate` configuration;
+  copied gameplay scripts stay removed. Flight uses the configured idle pose.
+  Tracks load once as needed, blend when movement states change, and stop and
+  clean up when void ends. `VoidAnimation` and `VoidAnimationIssue` report the
+  active state and missing configuration or playback errors. Script-only
+  animation configurations and custom emote logic are not recreated.
   WASD/native movement input drives the copy's Humanoid, and Space jumps. Roblox's normal
   camera follows its Humanoid, preserving mouse-look, zoom and native shift-lock
   behavior instead of pinning the view. T returns the real character to the
