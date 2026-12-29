@@ -77,8 +77,18 @@ Cleanup stops and destroys loaded tracks and temporary Animation objects while
 leaving the original character's controller untouched. Missing configurations
 and loading/playback failures appear in `VoidAnimationIssue`; failed loads do
 not retry every frame or stop proxy movement. `VoidAnimation` reports the active
-movement state. Custom script-only animation selection and emote logic are not
-recreated. Mock tests cover movement states, flight, parking, errors, and cleanup;
+movement state. Custom script-only locomotion selection is not recreated.
+Emote mirroring observes the real Animator's `AnimationPlayed` event and existing
+playing tracks, filtering all configured locomotion variants and standard tool
+poses by normalized animation ID. Remaining emote/action tracks play on the proxy
+at Action priority. Looped playback, speed, target weight, and playback position
+follow the source; position sync waits for the proxy track's asset length to load.
+Walking and jumping cancel the proxy emote until the source is explicitly replayed.
+Starting another emote replaces it. The original tracks remain under the game's
+control. Cleanup disconnects the observer and destroys only proxy resources.
+`VoidEmote` reports the current mirrored animation ID. Original emote controls
+must produce a playing track on the real character for it to be mirrored.
+Mock tests cover movement states, emotes, flight, parking, errors, and cleanup;
 live rig rendering and asset permissions still need an in-game check.
 
 Void walking now delegates movement and jumping to the unanchored local

@@ -373,7 +373,7 @@ local environment = setmetatable({
         KeyCode = setmetatable({}, { __index = function(_, key) return key end }),
         HumanoidStateType = { Physics = "Physics", GettingUp = "GettingUp", Jumping = "Jumping",
             Freefall = "Freefall", Climbing = "Climbing", Swimming = "Swimming", Seated = "Seated" },
-        AnimationPriority = { Idle = "Idle", Movement = "Movement" },
+        AnimationPriority = { Idle = "Idle", Movement = "Movement", Action = "Action" },
         ActuatorRelativeTo = { World = "World" },
         VelocityConstraintMode = { Vector = "Vector" },
         OrientationAlignmentMode = { OneAttachment = "OneAttachment" },
@@ -3998,19 +3998,30 @@ local function animatedVoidCharacter()
     local configuration = {}
     for _, name in ipairs({ "idle", "walk", "run", "jump", "fall", "climb", "swim", "swimidle", "sit" }) do
         local animation = { AnimationId = "fixture:" .. name, IsA = function(_, kind) return kind == "Animation" end }
-        configuration[name] = { GetDescendants = function() return { animation } end,
+        local candidates = { animation }
+        if name == "idle" then table.insert(candidates, {
+            AnimationId = "https://www.roblox.com/asset/?id=24680", IsA = animation.IsA }) end
+        configuration[name] = { GetDescendants = function() return candidates end,
             IsA = function() return false end }
     end
     model.Animate = { FindFirstChild = function(_, name) return configuration[name] end }
+    local sourceAnimator = { AnimationPlayed = signal(), playing = {} }
+    function sourceAnimator:GetPlayingAnimationTracks() return self.playing end
+    function model.Humanoid:FindFirstChildOfClass(name) return self[name] end
+    model.Humanoid.Animator = sourceAnimator
     local animator = { Parent = true, tracks = {}, loads = 0 }
     function animator:GetPlayingAnimationTracks() return {} end
     function animator:LoadAnimation(animation)
         self.loads = self.loads + 1
         if self.reject == animation.AnimationId then error("Animation load rejected") end
-        local track = { Animation = animation, IsPlaying = false, plays = 0, stops = 0 }
-        function track:Play(_, _, speed) self.IsPlaying = true; self.Speed = speed; self.plays = self.plays + 1 end
+        local track = { Animation = animation, IsPlaying = false, plays = 0, stops = 0,
+            Length = self.length or 10, TimePosition = 0 }
+        function track:Play(_, weight, speed)
+            self.IsPlaying = true; self.Speed = speed; self.WeightTarget = weight; self.plays = self.plays + 1
+        end
         function track:Stop() self.IsPlaying = false; self.stops = self.stops + 1 end
         function track:AdjustSpeed(speed) self.Speed = speed end
+        function track:AdjustWeight(weight) self.WeightTarget = weight end
         function track:Destroy() self.destroyed = true end
         self.tracks[animation.AnimationId] = track
         return track
@@ -4142,6 +4153,152 @@ check("leaving void and respawning destroy proxy tracks without touching the rea
         if mode == "respawn" then assert(model.HumanoidRootPart.Position == parked) end
         assert(model.Animate and not model.Animate.destroyed)
         unload()
+    end
+end)
+
+local function playVoidEmote(model, id, looped)
+    local source = { Animation = { AnimationId = id }, IsPlaying = true,
+        Looped = looped == true, Speed = 1.25, TimePosition = 2, WeightTarget = 0.8 }
+    function source:Stop() self.IsPlaying = false end
+    function source:Destroy() self.destroyed = true end
+    local animator = model.Humanoid.Animator
+    animator.playing = { source }
+    animator.AnimationPlayed:Fire(source)
+    return source
+end
+
+check("void mirrors emotes with their speed loop weight and playback position", function()
+    local model, _, animator = animatedVoidCharacter()
+    render()
+    local source = playVoidEmote(model, "fixture:emote", true)
+    render()
+    local mirror = animator.tracks["fixture:emote"]
+    assert(mirror and mirror.IsPlaying, "Void did not mirror the emote")
+    assert(mirror.Looped and mirror.Speed == 1.25 and mirror.TimePosition == 2)
+    assert(mirror.Priority == "Action" and mirror.WeightTarget == 0.8)
+    assert(not animator.tracks["fixture:idle"].IsPlaying)
+    render(); render()
+    assert(mirror.plays == 1)
+    source.Speed, source.TimePosition, source.WeightTarget = 0.5, 4, 0.6
+    render()
+    assert(mirror.Speed == 0.5 and mirror.TimePosition == 4 and mirror.WeightTarget == 0.6)
+    Clock = Clock + 1.001
+    render()
+    assert(mirror.IsPlaying and mirror.plays == 1)
+    local diagnostics = environment.shared.DersHood.GetDiagnostics()
+    assert(diagnostics.VoidParkStep == 1 and diagnostics.VoidEmote == "fixture:emote")
+    pressKey("F"); render()
+    assert(mirror.IsPlaying and mirror.plays == 1)
+    pressKey("F"); render()
+    assert(mirror.IsPlaying and mirror.plays == 1)
+    source.IsPlaying = false
+    render()
+    assert(not mirror.IsPlaying and animator.tracks["fixture:idle"].IsPlaying)
+    unload()
+    assert(mirror.destroyed and mirror.Animation.destroyed)
+    assert(not model.Humanoid.Animator.AnimationPlayed.listeners[1].Connected)
+end)
+
+check("walking cancels a void emote until it is explicitly replayed", function()
+    local model, _, animator = animatedVoidCharacter()
+    render()
+    local source = playVoidEmote(model, "fixture:dance", true)
+    render()
+    local mirror = animator.tracks["fixture:dance"]
+    model.Humanoid.MoveDirection = vector(1, 0, 0)
+    render()
+    assert(not mirror.IsPlaying and animator.tracks["fixture:walk"].IsPlaying)
+    assert(source.IsPlaying, "Cancelling the copy altered the original track")
+    model.Humanoid.MoveDirection = vector(0, 0, 0)
+    render()
+    assert(not mirror.IsPlaying and animator.tracks["fixture:idle"].IsPlaying)
+    source.TimePosition = 0
+    model.Humanoid.Animator.AnimationPlayed:Fire(source)
+    render()
+    assert(mirror.IsPlaying and mirror.plays == 2 and animator.loads == 3)
+    unload()
+end)
+
+check("jumping cancels a void emote and resumes the proxy air animations", function()
+    local model, proxy, animator = animatedVoidCharacter()
+    render()
+    playVoidEmote(model, "fixture:dance", true)
+    render()
+    proxy.Humanoid.state = "Jumping"
+    render()
+    assert(not animator.tracks["fixture:dance"].IsPlaying and animator.tracks["fixture:jump"].IsPlaying)
+    proxy.Humanoid.state = "Freefall"
+    render()
+    assert(animator.tracks["fixture:fall"].IsPlaying)
+    proxy.Humanoid.state = "GettingUp"
+    render()
+    assert(not animator.tracks["fixture:dance"].IsPlaying and animator.tracks["fixture:idle"].IsPlaying)
+    unload()
+end)
+
+check("void switches emotes and waits for asset length before synchronizing playback", function()
+    local model, _, animator = animatedVoidCharacter()
+    render()
+    local first = playVoidEmote(model, "fixture:first", true)
+    render()
+    animator.length = 0
+    local second = playVoidEmote(model, "fixture:second", false)
+    first.WeightTarget = 0
+    model.Humanoid.Animator.playing = { first, second }
+    render()
+    local mirror = animator.tracks["fixture:second"]
+    assert(mirror.IsPlaying and not mirror.Looped and mirror.TimePosition == 0)
+    assert(not animator.tracks["fixture:first"].IsPlaying)
+    mirror.Length = 10
+    render()
+    assert(mirror.TimePosition == second.TimePosition)
+    second.IsPlaying = false
+    render()
+    assert(not mirror.IsPlaying and not animator.tracks["fixture:first"].IsPlaying)
+    assert(animator.tracks["fixture:idle"].IsPlaying)
+    unload()
+end)
+
+check("existing emotes are mirrored on entry while alternate locomotion assets are ignored", function()
+    local model, _, animator = animatedVoidCharacter()
+    local source = playVoidEmote(model, "rbxassetid://24680", true)
+    render()
+    assert(not animator.tracks["rbxassetid://24680"] and animator.tracks["fixture:idle"].IsPlaying)
+    source.Animation.AnimationId = "fixture:already-playing-emote"
+    render()
+    assert(animator.tracks["fixture:already-playing-emote"].IsPlaying)
+    unload()
+end)
+
+check("failed emote loads retain idle and do not retry every frame", function()
+    local model, _, animator = animatedVoidCharacter()
+    render()
+    animator.reject = "fixture:unavailable-emote"
+    playVoidEmote(model, "fixture:unavailable-emote", true)
+    render(); render(); render()
+    assert(animator.loads == 2 and animator.tracks["fixture:idle"].IsPlaying)
+    local diagnostics = environment.shared.DersHood.GetDiagnostics()
+    assert(diagnostics.Void and diagnostics.VoidAnimationIssue:find("Could not load emote", 1, true))
+    unload()
+end)
+
+check("leaving void disconnects emote mirroring and preserves original playback", function()
+    for _, mode in ipairs({ "toggle", "respawn", "unload" }) do
+        local model, proxy, animator = animatedVoidCharacter()
+        render()
+        local source = playVoidEmote(model, "fixture:cleanup-emote", true)
+        render()
+        local event = model.Humanoid.Animator.AnimationPlayed
+        local loads = animator.loads
+        if mode == "toggle" then pressT()
+        elseif mode == "respawn" then localPlayer.CharacterRemoving:Fire(model)
+        else unload() end
+        local mirror = animator.tracks["fixture:cleanup-emote"]
+        assert(proxy.destroyed and mirror.destroyed and mirror.Animation.destroyed)
+        assert(source.IsPlaying and not source.destroyed and not event.listeners[1].Connected)
+        event:Fire(source)
+        assert(animator.loads == loads)
+        if mode ~= "unload" then unload() end
     end
 end)
 

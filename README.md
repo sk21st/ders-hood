@@ -155,7 +155,14 @@ The controls below describe these defaults; assigned keys replace them.
   Tracks load once as needed, blend when movement states change, and stop and
   clean up when void ends. `VoidAnimation` and `VoidAnimationIssue` report the
   active state and missing configuration or playback errors. Script-only
-  animation configurations and custom emote logic are not recreated.
+  locomotion configurations are not recreated.
+  Use the normal emote wheel or `/e` commands while voided. Emote/action tracks
+  played by the real character are mirrored onto the copy with matching speed,
+  looping, weight, and playback position. Walking or jumping cancels the copy's
+  emote and resumes locomotion. Replaying an emote starts it again. Parking hops
+  leave it playing, and ending void disconnects mirroring and removes its tracks.
+  `VoidEmote` reports the mirrored asset ID. Emote controls still depend on the
+  game's original character controller accepting the request.
   WASD/native movement input drives the copy's Humanoid, and Space jumps. Roblox's normal
   camera follows its Humanoid, preserving mouse-look, zoom and native shift-lock
   behavior instead of pinning the view. T returns the real character to the
