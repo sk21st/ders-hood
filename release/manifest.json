@@ -1,5 +1,5 @@
 {
-  "created_utc": "2026-12-29T19:18:11.483627+00:00",
+  "created_utc": "2026-12-29T19:34:11.8168560Z",
   "provider": "Prometheus Playground",
   "provider_url": "https://prometheus-lua.github.io/Prometheus/",
   "preset": "Minify",
@@ -8,22 +8,24 @@
   "source_file": "DersHood.lua (local readable source)",
   "artifact_file": "release/DersHood.lua",
   "published_path": "DersHood.lua",
-  "source_sha256": "589c66963dfdf4a14616062a4e99f50427b1cacc1811164772a0428eb2ec6e0c",
-  "normalized_input_sha256": "95c7b0ff69a005ed8d45dfcc9a563b5a955dc5c87cf32f5a48dbd3fe8fc84d56",
-  "artifact_sha256": "dc0cae69c66d266b1f992b5df164cd701fb514dd281ac6bddf8788fd725b8602",
-  "source_bytes": 120446,
-  "artifact_bytes": 63950,
+  "source_sha256": "cc873b8bf958ec48b95e0bc9b5d438b2588adaf77f0574edd3dacc65c5742e25",
+  "normalized_input_sha256": "664d243b45c95152913efa069ced423fb5990ff766149b32fc6ef4cf705bcbda",
+  "artifact_sha256": "7d4ad576d83932f60e184d6d1ed075b41412d27d6332bd192988c54033dcf5b9",
+  "source_bytes": 120370,
+  "artifact_bytes": 63880,
   "verification": {
     "source_syntax": "pass",
     "artifact_syntax": "pass",
-    "source_hub_tests": 269,
-    "artifact_hub_tests": 269,
+    "source_hub_tests": 271,
+    "artifact_hub_tests": 271,
     "source_flight_tests": 18,
     "artifact_flight_tests": 18,
     "live_roblox": "not tested on Potassium; simulated APIs only"
   },
   "seed_displayed_after_build": 361833820,
-  "performance": {
+  "build_method": "Current Prometheus Playground bundled Lua bootstrap, executed locally with Lua 5.4; same Minify preset, Lua51 target and seed. No VM virtualization.",
+  "provider_bundle_url": "https://prometheus-lua.github.io/Prometheus/assets/prometheusRunner-Bu3GxUpr.js",
+  "previous_release_performance": {
     "method": "Lua 5.4 CPU time for 3000 simulated Auto Kill render frames after the behavior suite; one sample per build. Same fixture and 107 attempted shots, zero moves, and 3003 camera solves. Not live Roblox FPS.",
     "previous_release_sha256": "a61295c0fc03b71141f7e06a3c7f5253e56f5ad326a7fc3230553a0bc222ec11",
     "previous_preset": "Weak",
@@ -32,6 +34,7 @@
     "artifact_cpu_seconds": 0.197,
     "previous_artifact_bytes": 345344,
     "runtime_virtualization": false,
-    "status_writes_in_3000_frames": 197
+    "status_writes_in_3000_frames": 197,
+    "measured_for_source_sha256": "589c66963dfdf4a14616062a4e99f50427b1cacc1811164772a0428eb2ec6e0c"
   }
 }

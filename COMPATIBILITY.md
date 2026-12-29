@@ -102,10 +102,13 @@ Diagnostics include `CombatMove`, `CombatMoveIssue`, `CombatPositionIndex`, and
 `Counters.RepositionAttempts`. No unhittable state has been established.
 
 With Void and Combat Move both enabled, Auto Kill makes one Tool activation
-attempt per firing window, then retreats after ammo feedback or a 100 ms timeout.
-Aim callbacks remain current during that feedback wait and revert to their
-original behavior while parked. A 200 ms exposure deadline spans nearby
-recovery moves; it is checked on the next render update, rather than guaranteed
+attempt per firing window, then holds the full 100 ms shot window before retreat.
+Ammo changes, an empty magazine, and reload flags do not shorten that window;
+automatic reload requests wait until it ends. Aim callbacks remain current during
+the wait and revert to their original behavior while parked. A 200 ms exposure
+deadline spans nearby recovery moves. A shot started before that deadline keeps
+its full window, allowing up to 300 ms of productive exposure. Deadlines are
+checked on the next render update, rather than guaranteed
 in real time during a frame stall. Retreat gaps last at least 50 ms, approaches
 retain the 100 ms minimum interval, and weapon cooldowns and confirmation
 backoff are spent distant from the target. Reload retreat reuses the same avatar.

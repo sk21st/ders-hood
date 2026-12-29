@@ -182,13 +182,18 @@ The controls below describe these defaults; assigned keys replace them.
 With **Void + Combat Move + Auto Kill** enabled, each firing window approaches
 from a clear offset, confirms the landing for 50 ms, checks line of sight and
 crosshair alignment, and makes one normal Tool activation attempt. The selected
-aim stays available for delayed callbacks until ammo changes or a 100 ms feedback
+aim stays available for delayed callbacks throughout a full 100 ms shot window,
+even when ammo changes or reloading starts. Reload requests wait until that
 window ends. The character then parks again before the next approach, using a
 different clear offset. Cooldowns and shot-confirmation backoff are spent parked.
 There is at least a 50 ms retreat gap, and approaches retain their 100 ms minimum
 interval. These waits and the gun's own timing limit the actual cycle rate.
 An unproductive exposure window expires after 200 ms; nearby recovery moves do
-not extend it. Eight failed recoveries stop the run. Timers are checked on render
+not extend it. A shot activated before that deadline keeps its full 100 ms window,
+so a productive exposure can last up to 300 ms before the next render update.
+Ammo consumption is not proof that callbacks or server processing finished;
+the fixed window does not confirm a hit or guarantee shot completion.
+Eight failed recoveries stop the run. Timers are checked on render
 updates, so frame stalls can extend elapsed exposure. Fly still moves the local
 avatar independently. Turning Combat Move OFF restores the earlier void combat
 behavior. These local checks do not guarantee invisibility, hits, or damage.
@@ -333,12 +338,13 @@ writes (27% fewer), with the same 12,000 projection calls in each phase. Normal
 retains 1,200 child-list scans per phase; XENO makes zero repeated scans after
 warmup. These are mock API counts, not measured FPS or a live XENO benchmark.
 
-The combat benchmark uses 3,000 render frames after warmup. One Lua 5.4 CPU-time
+The combat benchmark below predates the full shot-window timing fix and is retained
+as a historical comparison. It uses 3,000 render frames after warmup. One Lua 5.4 CPU-time
 sample took 4.406 seconds for the previous VM release and 0.197 seconds for the
 new release. Both recorded 107 shot attempts, zero reposition attempts, and
 3,003 camera solves. The new build is 63,950 bytes versus 345,344 bytes before.
 These results describe this simulated fixture, not measured Potassium FPS.
-The manifest records build hashes and measurement details.
+The manifest records current build hashes and the previous release's measurement details.
 
 `shared.DersHood.GetDiagnostics()` returns a local snapshot of target matching,
 weapon/ammo state, active aim callbacks, action counters, and the current status.

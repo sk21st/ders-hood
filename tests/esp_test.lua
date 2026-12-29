@@ -4020,7 +4020,7 @@ check("failed void setup preserves existing flight and removes cloned flight res
     unload()
 end)
 
-check("void combat retreats after shot feedback before taking another angle", function()
+check("void combat holds the full shot window after feedback before taking another angle", function()
     setupWeapons()
     enableCombatMove()
     tool = makeTool()
@@ -4035,7 +4035,12 @@ check("void combat retreats after shot feedback before taking another angle", fu
     tool.Ammo.Value = 5
     Clock = Clock + 0.016
     render()
-    assert(model.HumanoidRootPart.Position.X == 10000, "Character stayed exposed after shot feedback")
+    assert(model.HumanoidRootPart.Position == first, "Ammo feedback retired the shot before its callback window ended")
+    assert(positionRemote.OnClientInvoke("MOUSEPOS") == remotePlayer.Character.Head.Position)
+    assert(tool.activations == 1)
+    Clock = Clock + 0.085
+    render()
+    assert(model.HumanoidRootPart.Position.X == 10000, "Character stayed exposed after the shot window")
     assert(tool.activations == 1 and not tool.held and not proxy.destroyed)
     assert(environment.workspace.CurrentCamera.CameraSubject == proxy.Humanoid)
     local parked = model.HumanoidRootPart.Position
@@ -4084,9 +4089,56 @@ check("void shot feedback keeps delayed aim valid without another firing attempt
     unload()
 end)
 
+check("ammo consumption and native reload retain delayed aim until the shot deadline", function()
+    local gun, model = beginVoidShot()
+    local position = model.HumanoidRootPart.Position
+    gun.Ammo.Value = 0
+    model.BodyEffects = effects({ Reload = true })
+    Clock = Clock + 0.06
+    render()
+    remotePlayer.Character.Head.Position = vector(1, 3, 21)
+    assert(model.HumanoidRootPart.Position == position and gun.activations == 1)
+    assert(#reloadRemote.requests == 0)
+    local origin = gun.Handle.Position
+    local direction = (remotePlayer.Character.Head.Position - origin).Unit
+    assert((aimRemote.OnClientInvoke("Aim", origin) - direction).Magnitude < 0.0001)
+    assert(positionRemote.OnClientInvoke("MOUSEPOS") == remotePlayer.Character.Head.Position)
+    Clock = Clock + 0.041
+    render()
+    local diagnostics = environment.shared.DersHood.GetDiagnostics()
+    assert(model.HumanoidRootPart.Position.X == 10000 and gun.activations == 1)
+    assert(not diagnostics.VoidShotPending and diagnostics.Counters.ShotFeedbackTimeouts == 0)
+    unload()
+end)
+
+check("a late firing attempt retains its full shot window across the exposure deadline", function()
+    setupWeapons()
+    enableCombatMove()
+    local gun = makeTool()
+    pressT()
+    render()
+    Clock = Clock + 0.19
+    render()
+    assert(gun.activations == 1)
+    local model = localPlayer.Character
+    local position = model.HumanoidRootPart.Position
+    gun.Ammo.Value = 5
+    Clock = Clock + 0.05
+    render()
+    assert(model.HumanoidRootPart.Position == position and gun.activations == 1)
+    assert(positionRemote.OnClientInvoke("MOUSEPOS") == remotePlayer.Character.Head.Position)
+    Clock = Clock + 0.051
+    render()
+    local diagnostics = environment.shared.DersHood.GetDiagnostics()
+    assert(model.HumanoidRootPart.Position.X == 10000 and gun.activations == 1)
+    assert(not diagnostics.VoidShotPending and diagnostics.Counters.ShotFeedbackTimeouts == 0)
+    unload()
+end)
+
 check("void cooldown waits remain parked and do not send catch-up shots", function()
     local gun, model = beginVoidShot()
     gun.Ammo.Value = 5
+    Clock = Clock + 0.101
     render()
     local parked = model.HumanoidRootPart.Position
     model.BodyEffects = effects({ GunFiring = true })
@@ -4107,6 +4159,10 @@ check("an empty shot hands off directly to reload retreat with the same avatar",
     enableReloadRetreat()
     local proxy = model.lastClone
     gun.Ammo.Value = 0
+    render()
+    assert(#reloadRemote.requests == 0 and model.HumanoidRootPart.Position.X ~= 10000)
+    assert(positionRemote.OnClientInvoke("MOUSEPOS") == remotePlayer.Character.Head.Position)
+    Clock = Clock + 0.101
     render()
     assert(#reloadRemote.requests == 1 and gun.activations == 1)
     assert(model.HumanoidRootPart.Position.X == 10000 and not proxy.destroyed)
@@ -4172,6 +4228,7 @@ check("shot retreat failure stops further actions and preserves the current posi
     local pivotTo = model.PivotTo
     model.PivotTo = function() error("Retreat rejected") end
     gun.Ammo.Value = 5
+    Clock = Clock + 0.101
     assert(pcall(render))
     assert(find("AutoKillToggle").Text == "Auto Kill (test): OFF")
     assert(find("VoidToggle").Text == "Void (T): OFF")
@@ -4263,6 +4320,7 @@ check("proxy flight stays independent throughout repeated void shot retreats", f
     local proxy = model.lastClone
     local velocity = find("DersHoodFlyVelocity")
     gun.Ammo.Value = 5
+    Clock = Clock + 0.101
     render()
     assert(velocity.Parent == proxy.HumanoidRootPart and not velocity.destroyed)
     assert(find("FlyToggle").Text == "Fly (F): ON")
@@ -4280,6 +4338,7 @@ check("an immediate reload completion cannot erase the shot retreat gap", functi
     local gun, model = beginVoidShot()
     enableReloadRetreat()
     gun.Ammo.Value = 0
+    Clock = Clock + 0.101
     render()
     gun.Ammo.Value = 6
     Clock = Clock + 0.002
@@ -4311,14 +4370,20 @@ local function parkedAfterMeasuredShot(gun, interval)
     find("FireIntervalInput").FocusLost:Fire()
     pressT()
     find("AutoKillToggle").Activated:Fire()
-    render()
-    Clock = Clock + 0.051
-    render()
-    assert(gun.activations == 1)
     gun.Ammo.Value = 5
-    Clock = Clock + 0.001
-    render()
-    assert(localPlayer.Character.HumanoidRootPart.Position.X == 10000)
+    -- A full shot window leaves less than 100 ms in the 200 ms cadence.
+    -- Use the real confirmation backoff to exercise a longer known idle window.
+    gun.windowShots = interval == 200 and 8 or 1
+    for shot = 1, gun.windowShots do
+        render()
+        Clock = Clock + 0.051
+        render()
+        assert(gun.activations == shot)
+        Clock = Clock + 0.101
+        render()
+        assert(localPlayer.Character.HumanoidRootPart.Position.X == 10000)
+        if shot < gun.windowShots then Clock = Clock + 0.101 end
+    end
 end
 
 check("a measured reload fits inside a long cooldown without resuming on partial ammo", function()
@@ -4330,7 +4395,7 @@ check("a measured reload fits inside a long cooldown without resuming on partial
     Clock = Clock + 0.04
     render()
     assert(environment.shared.DersHood.GetDiagnostics().CooldownReloadActive)
-    assert(gun.activations == 1 and localPlayer.Character.HumanoidRootPart.Position.X == 10000)
+    assert(gun.activations == gun.windowShots and localPlayer.Character.HumanoidRootPart.Position.X == 10000)
     Clock = Clock + 0.06
     gun.Ammo.Value = 6
     localPlayer.Character.BodyEffects = effects({ Reload = true })
@@ -4339,12 +4404,12 @@ check("a measured reload fits inside a long cooldown without resuming on partial
     localPlayer.Character.BodyEffects = nil
     render()
     assert(not environment.shared.DersHood.GetDiagnostics().CooldownReloadActive)
-    assert(gun.activations == 1)
+    assert(gun.activations == gun.windowShots)
     Clock = Clock + 0.1
     render()
     Clock = Clock + 0.051
     render()
-    assert(gun.activations == 2)
+    assert(gun.activations == gun.windowShots + 1)
     unload()
 end)
 
@@ -4358,7 +4423,7 @@ check("short cooldowns skip a measured reload and continue the firing cycle", fu
     render()
     Clock = Clock + 0.051
     render()
-    assert(gun.activations == 2)
+    assert(gun.activations == gun.windowShots + 1)
     unload()
 end)
 
@@ -4426,13 +4491,13 @@ check("cooldown reload still waits for refill with Reload Void switched off", fu
     assert(#reloadRemote.requests == 2 and not environment.shared.DersHood.GetDiagnostics().ReloadRetreatActive)
     Clock = Clock + 0.3
     render()
-    assert(gun.activations == 1 and environment.shared.DersHood.GetDiagnostics().CooldownReloadActive)
+    assert(gun.activations == gun.windowShots and environment.shared.DersHood.GetDiagnostics().CooldownReloadActive)
     gun.Ammo.Value = 6
     render()
     assert(not environment.shared.DersHood.GetDiagnostics().CooldownReloadActive)
     Clock = Clock + 0.051
     render()
-    assert(gun.activations == 2)
+    assert(gun.activations == gun.windowShots + 1)
     unload()
 end)
 
@@ -4442,7 +4507,7 @@ check("an unacknowledged cooldown reload times out without shooting partial ammo
     render()
     Clock = Clock + 15.01
     render()
-    assert(gun.activations == 1 and #reloadRemote.requests == 2)
+    assert(gun.activations == gun.windowShots and #reloadRemote.requests == 2)
     assert(find("AutoKillToggle").Text == "Auto Kill (test): OFF")
     assert(find("AutoReloadToggle").Text == "Auto Reload: OFF")
     assert(not environment.shared.DersHood.GetDiagnostics().CooldownReloadActive)
@@ -4456,7 +4521,7 @@ check("a failed cooldown reload request clears the pending reload and stops Auto
     reloadRemote.FireServer = function() error("Reload rejected") end
     assert(pcall(render))
     assert(not environment.shared.DersHood.GetDiagnostics().CooldownReloadActive)
-    assert(find("AutoKillToggle").Text == "Auto Kill (test): OFF" and gun.activations == 1)
+    assert(find("AutoKillToggle").Text == "Auto Kill (test): OFF" and gun.activations == gun.windowShots)
     reloadRemote.FireServer = fireServer
     unload()
 end)
