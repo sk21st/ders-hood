@@ -6,6 +6,9 @@
   free online obfuscator and save it as `release/DersHood.lua` locally. Publish
   that artifact as the repository-root `DersHood.lua`; never replace the local
   readable source with the obfuscated build.
+- Use the Prometheus Playground `Minify` preset for the release. It renames
+  locals and removes comments without virtualizing runtime code. Avoid the
+  `Weak` VM preset: the simulated combat benchmark showed substantial overhead.
 - Run the same syntax and behavior checks against both the readable source and
   the exact obfuscated artifact. Record the provider, settings, source/artifact
   hashes, and verification results in `release/manifest.json`.

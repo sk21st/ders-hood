@@ -18,6 +18,12 @@ artifact published at the repository root. `release/manifest.json` records its
 provider, settings, source/artifact hashes, and verification results. Older
 GitHub commits still contain the earlier readable source.
 
+The release uses Prometheus Playground's `Minify` preset: renamed locals and
+removed comments, with no runtime virtualization. This gives less concealment
+than the previous `Weak` VM preset and avoids its interpreter overhead.
+Status labels also update only when their text changes; transitions remain
+immediate and firing, aiming, movement, and reload timing are unchanged.
+
 `DersHood.lua` is the self-contained hub. `Fly.lua` also remains available as a
 standalone flight script. The main hub requires the client-side Drawing API.
 It embeds the same flight implementation as `Fly.lua`; no runtime file loader,
@@ -307,6 +313,12 @@ lua tests/esp_test.lua
 lua tests/fly_test.lua
 ```
 
+To check the exact local release artifact and print the simulated combat timing:
+
+```powershell
+lua tests/esp_test.lua release/DersHood.lua --benchmark
+```
+
 From the parent workspace, `lua DersHood/tests/esp_test.lua` and
 `lua DersHood/tests/fly_test.lua` also work.
 
@@ -321,11 +333,18 @@ writes (27% fewer), with the same 12,000 projection calls in each phase. Normal
 retains 1,200 child-list scans per phase; XENO makes zero repeated scans after
 warmup. These are mock API counts, not measured FPS or a live XENO benchmark.
 
+The combat benchmark uses 3,000 render frames after warmup. One Lua 5.4 CPU-time
+sample took 4.406 seconds for the previous VM release and 0.197 seconds for the
+new release. Both recorded 107 shot attempts, zero reposition attempts, and
+3,003 camera solves. The new build is 63,950 bytes versus 345,344 bytes before.
+These results describe this simulated fixture, not measured Potassium FPS.
+The manifest records build hashes and measurement details.
+
 `shared.DersHood.GetDiagnostics()` returns a local snapshot of target matching,
 weapon/ammo state, active aim callbacks, action counters, and the current status.
 `Executor`, `PerformanceMode`, and `PerformanceProfile` report runtime selection.
 `Performance` includes Drawing writes, ESP updates, body scans, geometry
-transforms, callback reads, and camera solves for comparing local runs.
+transforms, callback reads, camera solves, and `StatusWrites` for comparing local runs.
 `ReloadRetreatActive` and `ReloadRetreatIssue` report reload retreat progress;
 `VoidPhase` is `reload` while it is active.
 `VoidShotPending`, `VoidExposureMs`, and `LastVoidExposureMs` report the local

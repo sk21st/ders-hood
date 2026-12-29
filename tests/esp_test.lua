@@ -1,5 +1,5 @@
 -- Workspace root: lua DersHood/tests/esp_test.lua; project root: lua tests/esp_test.lua
-local HubScriptPath = debug.getinfo(1,"S").source:sub(2):gsub("\\","/"):gsub("tests/esp_test%.lua$","DersHood.lua")
+local HubScriptPath = arg[1] or debug.getinfo(1,"S").source:sub(2):gsub("\\","/"):gsub("tests/esp_test%.lua$","DersHood.lua")
 local function signal()
     local event = { listeners = {} }
     function event:Connect(callback)
@@ -4461,4 +4461,45 @@ check("a failed cooldown reload request clears the pending reload and stops Auto
     unload()
 end)
 
+check("stable combat status avoids native text writes and changes still appear immediately", function()
+    setupWeapons()
+    tool=makeTool()
+    render(); Clock=Clock+0.2; render(); render()
+    tool.Enabled=false
+    render()
+    local writes=0
+    for _,name in ipairs({"AimStatus","AutoKillStatus","WeaponStatus"}) do
+        local label=find(name)
+        local text=label.Text
+        rawset(label,"Text",nil)
+        setmetatable(label,{
+            __index=function(_,key) if key=="Text" then return text end; return Object[key] end,
+            __newindex=function(object,key,value)
+                if key=="Text" then writes=writes+1; text=value else rawset(object,key,value) end
+            end,
+        })
+    end
+    local before=environment.shared.DersHood.GetDiagnostics()
+    for _=1,60 do Clock=Clock+1/60; render() end
+    assert(writes==0 and find("AutoKillStatus").Text=="Gun not ready")
+    assert(environment.shared.DersHood.GetDiagnostics().Counters.ShotAttempts==before.Counters.ShotAttempts)
+    tool.Enabled=true
+    Clock=Clock+0.051
+    render()
+    assert(writes>0 and find("AutoKillStatus").Text:find("Firing at Remote",1,true))
+    unload()
+end)
+
 print(string.format("%d tests passed", passed))
+if arg[2]=="--benchmark" then
+    setupWeapons()
+    tool=makeTool()
+    render(); Clock=Clock+0.2; render(); render()
+    local started=os.clock()
+    for _=1,3000 do Clock=Clock+1/60; render() end
+    local elapsed=os.clock()-started
+    local d=environment.shared.DersHood.GetDiagnostics()
+    print(string.format("COMBAT_BENCH cpu_s=%.4f frames=3000 shots=%d moves=%d camera=%d status_writes=%s",
+        elapsed,d.Counters.ShotAttempts,d.Counters.RepositionAttempts,d.Performance.CameraSolves,tostring(d.Performance.StatusWrites)))
+    unload()
+end
