@@ -4199,6 +4199,103 @@ check("void mirrors emotes with their speed loop weight and playback position", 
     assert(not model.Humanoid.Animator.AnimationPlayed.listeners[1].Connected)
 end)
 
+check("Auto Kill preserves a void emote through firing source cancellation and repeated retreats", function()
+    local model, proxy, animator = animatedVoidCharacter()
+    enableCombatMove()
+    render()
+    local source = playVoidEmote(model, "fixture:combat-dance", true)
+    render()
+    local mirror = animator.tracks["fixture:combat-dance"]
+    local gun = model.Gun
+    local activate = gun.Activate
+    gun.Activate = function(self)
+        activate(self)
+        source:Stop()
+        source.WeightTarget, source.TimePosition = 0, 0
+        playVoidEmote(model, "fixture:weapon-fire", false)
+    end
+    find("AutoKillToggle").Activated:Fire()
+    render()
+    Clock = Clock + 0.051
+    render()
+    assert(gun.activations == 1)
+    for shot = 1, 3 do
+        mirror.TimePosition = 2 + shot * 0.25
+        Clock = Clock + 0.04
+        render()
+        assert(mirror.IsPlaying and mirror.plays == 1, "Combat interrupted the emote")
+        assert(not animator.tracks["fixture:weapon-fire"], "A weapon track replaced the emote")
+        assert(mirror.TimePosition == 2 + shot * 0.25 and mirror.WeightTarget == 0.8)
+        gun.Ammo.Value = 6 - shot
+        Clock = Clock + 0.061
+        render()
+        assert(model.HumanoidRootPart.Position.X == 10000 and gun.activations == shot)
+        local diagnostics = environment.shared.DersHood.GetDiagnostics()
+        assert(diagnostics.VoidParkStep == shot and diagnostics.VoidEmote == "fixture:combat-dance")
+        assert(diagnostics.VoidEmoteHeld)
+        assert(mirror.IsPlaying and mirror.plays == 1 and not proxy.destroyed)
+        if shot < 3 then
+            Clock = Clock + 0.051
+            render()
+            Clock = Clock + 0.051
+            render()
+            assert(gun.activations == shot + 1)
+        end
+    end
+    enableReloadRetreat()
+    gun.Ammo.Value = 0
+    render()
+    playVoidEmote(model, "fixture:weapon-reload", false)
+    model.BodyEffects = effects({ Reload = true })
+    Clock = Clock + 1.001
+    render()
+    assert(environment.shared.DersHood.GetDiagnostics().ReloadRetreatActive)
+    assert(mirror.IsPlaying and mirror.plays == 1 and gun.activations == 3)
+    assert(not animator.tracks["fixture:weapon-reload"])
+    unload()
+end)
+
+check("manual movement still cancels an emote held during Auto Kill", function()
+    for _, mode in ipairs({ "walk", "jump" }) do
+        local model, proxy, animator = animatedVoidCharacter()
+        render()
+        local source = playVoidEmote(model, "fixture:held-emote", true)
+        render()
+        find("AutoKillToggle").Activated:Fire()
+        source:Stop()
+        render()
+        local mirror = animator.tracks["fixture:held-emote"]
+        assert(mirror.IsPlaying and environment.shared.DersHood.GetDiagnostics().VoidEmoteHeld)
+        if mode == "walk" then model.Humanoid.MoveDirection = vector(1, 0, 0)
+        else proxy.Humanoid.state = "Jumping" end
+        render()
+        assert(not mirror.IsPlaying and not environment.shared.DersHood.GetDiagnostics().VoidEmoteHeld)
+        assert(animator.tracks[mode == "walk" and "fixture:walk" or "fixture:jump"].IsPlaying)
+        unload()
+    end
+end)
+
+check("held emotes finish naturally and release when Auto Kill stops", function()
+    for _, mode in ipairs({ "finish", "disable" }) do
+        local model, _, animator = animatedVoidCharacter()
+        render()
+        local source = playVoidEmote(model, "fixture:one-shot", false)
+        render()
+        find("AutoKillToggle").Activated:Fire()
+        source:Stop()
+        render()
+        local mirror = animator.tracks["fixture:one-shot"]
+        assert(mirror.IsPlaying and not mirror.Looped)
+        if mode == "finish" then mirror.IsPlaying = false
+        else find("AutoKillToggle").Activated:Fire() end
+        render(); render()
+        local diagnostics = environment.shared.DersHood.GetDiagnostics()
+        assert(not mirror.IsPlaying and mirror.plays == 1 and diagnostics.VoidEmote == "")
+        assert(not diagnostics.VoidEmoteHeld)
+        unload()
+    end
+end)
+
 check("walking cancels a void emote until it is explicitly replayed", function()
     local model, _, animator = animatedVoidCharacter()
     render()

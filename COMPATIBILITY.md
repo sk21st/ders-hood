@@ -88,6 +88,17 @@ Starting another emote replaces it. The original tracks remain under the game's
 control. Cleanup disconnects the observer and destroys only proxy resources.
 `VoidEmote` reports the current mirrored animation ID. Original emote controls
 must produce a playing track on the real character for it to be mirrored.
+While Auto Kill runs, an active proxy emote may continue independently after
+the real character's track stops or fades out. Its playback position is not
+resynchronized to the stopped source. Combat and reload-retreat animation
+events with a different asset ID are ignored while this emote is active.
+Explicit replay of the current emote resets source following. Parking changes
+do not stop or restart the track. Existing loop flags remain in effect, so
+one-shot emotes finish naturally. Manual proxy movement and jump/air states
+still cancel playback. Turning Auto Kill off resumes the normal source rules.
+`VoidEmoteHeld` reports independent playback. Tests cover three consecutive
+shot/retreat cycles, reload animation before its replicated flag, reload parking,
+manual cancellation, natural completion, and Auto Kill being disabled.
 Mock tests cover movement states, emotes, flight, parking, errors, and cleanup;
 live rig rendering and asset permissions still need an in-game check.
 

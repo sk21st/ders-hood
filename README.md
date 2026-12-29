@@ -163,6 +163,13 @@ The controls below describe these defaults; assigned keys replace them.
   leave it playing, and ending void disconnects mirroring and removes its tracks.
   `VoidEmote` reports the mirrored asset ID. Emote controls still depend on the
   game's original character controller accepting the request.
+  During Auto Kill, an active emote continues on the copy if combat stops the
+  original track. It keeps its playback clock, speed, weight, and loop setting
+  through approaches, shots, reload retreats, and parking hops. Weapon tracks
+  emitted during combat do not replace it. One-shot emotes finish normally;
+  manual walking and jumping still cancel them. `VoidEmoteHeld` reports when
+  the copy is continuing independently. Turning Auto Kill off restores normal
+  source-following behavior.
   WASD/native movement input drives the copy's Humanoid, and Space jumps. Roblox's normal
   camera follows its Humanoid, preserving mouse-look, zoom and native shift-lock
   behavior instead of pinning the view. T returns the real character to the
